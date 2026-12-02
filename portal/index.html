@@ -6877,8 +6877,10 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
           r.map((c) => '<td' + (/^[\d,]+$/.test(String(c || "")) ? ' class="num"' : "") + ">" + esc(c) + "</td>").join("") + "</tr>").join("") +
         "</tbody></table>"
       : "";
-    const body = tblHtml + (it.bodyHtml && String(it.bodyHtml).trim()
-      ? '<div class="orig-html" data-orig-html>' + safeMailHtml(it.bodyHtml) + "</div>"
+    /* v1.2.29 — 원문 HTML(표·서식)을 안전하게 한 번 걸러 그린다. 비면 평문으로 폴백. */
+    const bodyHtmlSafe = it.bodyHtml && String(it.bodyHtml).trim() ? safeMailHtml(it.bodyHtml) : "";
+    const body = tblHtml + (bodyHtmlSafe
+      ? '<div class="orig-html" data-orig-html>' + bodyHtmlSafe + "</div>"
       : it.bodyText ? '<div class="body-text">' + esc(formatBodyText(it.bodyText)) + "</div>"
       : (tblHtml ? "" : '<div class="att-none">본문은 대시보드에 저장하지 않았습니다. 아래 ‘웹메일 원본 열기’에서 확인하세요.</div>'));
 
