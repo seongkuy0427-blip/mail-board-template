@@ -4987,7 +4987,7 @@ def backfill_body_html(nm, items: list[dict], *, limit: int = 20) -> int:
             continue
         if str(it.get("mailbox") or "inbox") != "inbox":
             continue
-        m = re.fullmatch(r"[ms]-(\d+)", str(it.get("id") or ""))
+        m = re.fullmatch(r"m-(\d+)", str(it.get("id") or ""))   # 받은편지함 항목만(보낸 s- 는 제외)
         if not m:
             continue
         cands.append((str(it.get("lastAt") or it.get("receivedAt") or ""), int(m.group(1)), it))
