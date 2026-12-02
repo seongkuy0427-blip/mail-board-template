@@ -58,7 +58,7 @@ import unicodedata
 from typing import Any
 
 import requests
-from bs4 import BeautifulSoup, Comment
+from bs4 import BeautifulSoup, Comment, Tag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
@@ -232,6 +232,37 @@ IMG_BANNER_H = 140                      # 높이 140 이하에서
 IMG_BANNER_RATIO = 2.5                  # 가로가 세로의 2.5배 이상이면 가로형 슬로건·서명 배너
 IMG_BANNER_MAX_W = 700                  # 단, 폭 700 미만만 — 1200x110 같은 표 캡처는 본문 사진이다
 DEFAULT_MODEL = "gemini-3.8-flash"
+
+# ── 원문 HTML 보존 (v1.2.29) ─────────────────────────────────────────────
+#  사용자 신고: `📄 메일 원문` 에서 GM 의 `품 번 | 품 명 | 수 량` 표가 칸 구분 없이
+#  한 줄 글자로 뭉개져 보인다. bodyText(평문)는 검색·분류·요약·히스토리에 그대로 쓰고,
+#  표·굵은 글씨·배경색 같은 **서식만 담은 안전한 HTML** 을 bodyHtml 로 따로 저장한다.
+BODY_HTML_CHARS = 16_000                # 한 메일에 저장하는 최대 글자(보드 데이터 크기 보호)
+HTML_ALLOWED_TAGS = frozenset({
+    "table", "thead", "tbody", "tfoot", "caption", "tr", "th", "td",
+    "p", "div", "br", "ul", "ol", "li", "b", "strong", "i", "em", "u",
+    "span", "a", "blockquote", "hr", "font",
+})
+# 통째로 버리는 태그 — 스크립트·스타일·폼·외부 삽입물·이미지(사진은 별도 썸네일로 보여 준다)
+HTML_DROP_TAGS = frozenset({
+    "script", "style", "iframe", "frame", "frameset", "object", "embed", "applet",
+    "form", "input", "button", "select", "option", "textarea", "label", "fieldset",
+    "meta", "link", "base", "title", "head", "noscript", "template",
+    "svg", "math", "canvas", "video", "audio", "source", "track", "map", "area",
+    "img", "picture",
+})
+HTML_ALLOWED_ATTRS = frozenset({"colspan", "rowspan", "align", "valign", "href", "title"})
+HTML_STYLE_PROPS = frozenset({"background", "background-color", "color", "text-align", "font-weight", "border",
+                             "width", "height"})
+_CSS_COLOR_RE = re.compile(
+    r"^(?:#[0-9a-fA-F]{3,8}"
+    r"|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)"
+    r"|[a-zA-Z]{1,24})$")
+_CSS_BORDER_RE = re.compile(
+    r"^(?:(?:\d{1,2}(?:\.\d+)?px|thin|medium|thick)\s+)?"
+    r"(?:none|hidden|solid|dashed|dotted|double|groove|ridge|inset|outset)"
+    r"(?:\s+(?:#[0-9a-fA-F]{3,8}|rgba?\([^)]{0,40}\)|[a-zA-Z]{1,24}))?$"
+    r"|^(?:none|0)$")
 
 
 # ────────────────────────────────────────────────────────────── 암호 (build_data.py 와 동일 형식)
@@ -1399,8 +1430,178 @@ def is_banner_or_icon(size: tuple[int, int] | None) -> bool:
     return False
 
 
+def _safe_css_value(prop: str, value: Any) -> str:
+    """허용한 서식 속성만, 위험한 값(url·expression·javascript: 등)은 빈 문자열로 걸러 낸다."""
+    v = str(value or "").strip()
+    if not v or len(v) > 120:
+        return ""
+    low = v.lower()
+    if any(bad in low for bad in ("url(", "expression", "javascript:", "vbscript:", "@import",
+                                  "behavior", "\\", "/*", "*/", "<", ">", '"', "'", "&")):
+        return ""
+    if prop in ("background", "background-color", "color"):
+        return v if _CSS_COLOR_RE.match(v) else ""
+    if prop == "text-align":
+        return low if low in ("left", "center", "right", "justify") else ""
+    if prop == "font-weight":
+        return low if low in ("normal", "bold", "bolder", "lighter") or re.fullmatch(r"[1-9]00", low) else ""
+    if prop == "border":
+        return v if _CSS_BORDER_RE.match(v) else ""
+    if prop in ("width", "height"):
+        return v if re.fullmatch(r"\d{1,4}(?:%|px)?", low) else ""
+    return ""
+
+
+def _sanitize_style(style: Any) -> str:
+    """inline style → 허용 속성(배경색·글자색·정렬·굵기·테두리)만 남긴 문자열."""
+    out: list[str] = []
+    for part in str(style or "").split(";"):
+        if ":" not in part:
+            continue
+        prop, _, val = part.partition(":")
+        prop = prop.strip().lower()
+        if prop not in HTML_STYLE_PROPS:
+            continue
+        safe = _safe_css_value(prop, val)
+        if safe:
+            out.append(f"{prop}: {safe}")
+    return "; ".join(out)
+
+
+def _clean_html_tag(el: Tag) -> None:
+    """허용 태그 하나의 속성을 정리하고 자식들을 재귀 처리한다."""
+    attrs: dict[str, str] = {}
+    for raw_name, raw_val in list(el.attrs.items()):
+        name = str(raw_name).lower()
+        val = " ".join(raw_val) if isinstance(raw_val, list) else str(raw_val or "")
+        if name == "style":
+            s = _sanitize_style(val)
+            if s:
+                prev = attrs.get("style") or ""
+                attrs["style"] = (prev + "; " if prev else "") + s
+        elif name == "href":
+            href = val.strip()
+            if re.match(r"^(?:https?://|mailto:)", href, re.I):
+                attrs["href"] = href[:600]
+        elif name in ("bgcolor", "background"):
+            c = _safe_css_value("background-color", val)
+            if c:
+                prev = attrs.get("style") or ""
+                attrs["style"] = (prev + "; " if prev else "") + f"background-color: {c}"
+        elif name == "color":                      # `<font color=#376BBF>` 같은 옛 마크업
+            c = _safe_css_value("color", val)
+            if c:
+                prev = attrs.get("style") or ""
+                attrs["style"] = (prev + "; " if prev else "") + f"color: {c}"
+        elif name in ("width", "height"):          # 표 폭(px·%) — 원문 표 모양을 살린다
+            size = val.strip().lower()
+            if re.fullmatch(r"\d{1,4}(?:%|px)?", size):
+                css = size if size.endswith(("%", "px")) else size + "px"
+                prev = attrs.get("style") or ""
+                attrs["style"] = (prev + "; " if prev else "") + f"{name}: {css}"
+        elif name in HTML_ALLOWED_ATTRS:
+            if name in ("colspan", "rowspan"):
+                digits = val.strip()
+                if digits.isdigit() and 1 <= int(digits) <= 100:
+                    attrs[name] = str(int(digits))
+            elif name in ("align", "valign"):
+                if val.strip().lower() in ("left", "center", "right", "justify", "top", "middle", "bottom", "baseline"):
+                    attrs[name] = val.strip().lower()
+            else:
+                attrs[name] = val[:300]
+    if (el.name or "").lower() == "font":
+        el.name = "span"                           # 옛 <font> 는 <span style=…> 로 (CSS 는 그대로 산다)
+    el.attrs = attrs
+    for child in list(el.children):
+        _clean_html_child(child)
+
+
+def _clean_html_child(node: Any) -> None:
+    """자식 하나 처리 — 주석·위험/미허용 태그는 지우고, 내용만 가치 있는 태그는 풀어 준다."""
+    if isinstance(node, Comment):
+        node.extract()
+        return
+    if not isinstance(node, Tag):
+        return
+    name = (node.name or "").lower()
+    if name in HTML_DROP_TAGS:
+        node.decompose()
+        return
+    if name not in HTML_ALLOWED_TAGS:
+        kids = list(node.children)
+        node.unwrap()
+        for kid in kids:
+            _clean_html_child(kid)
+        return
+    _clean_html_tag(node)
+
+
+def _trim_body_html(holder: Tag, limit: int) -> str:
+    """limit 자를 넘지 않도록 뒤에서부터 덩어리(tr·div·p…) 단위로 덜어 낸다 — 태그가 깨지지 않게."""
+    def render() -> str:
+        return "".join(str(c) for c in holder.children).strip()
+
+    out = render()
+    guard = 0
+    while len(out) > limit and guard < 4000:
+        guard += 1
+        els = holder.find_all(True)
+        if not els:
+            break
+        victim = els[-1]
+        block = victim if victim.name in ("tr", "table", "tbody", "thead", "tfoot", "div", "p", "li", "ul", "ol") \
+            else (victim.find_parent("tr") or victim.find_parent(["div", "p", "li", "table"]) or victim)
+        block.decompose()
+        out = render()
+    out = render()
+    if len(out) > limit:
+        out = out[:limit]
+    return out
+
+
+def extract_body_html(body_el: Any, *, limit: int = BODY_HTML_CHARS) -> str:
+    """`#mf_body_view` → 표·서식이 살아 있는 안전한 HTML (bodyText 는 건드리지 않는다).
+
+    허용 태그·속성만 남기고 script/style/iframe/img·on* 이벤트·javascript: 링크를 걷어 낸다.
+    표의 배경색(`bgcolor` · `style=background`)은 inline style 로 바꿔 옅은 노란 헤더도 살린다.
+    """
+    if body_el is None:
+        return ""
+
+    def markup(node: Any) -> str:
+        # bs4 의 str(Comment) 는 주석 본문만 돌려준다 → 다시 주석으로 감싸 파싱한다(그래야 지워진다)
+        if isinstance(node, Comment):
+            return f"<!--{node}-->"
+        return str(node)
+
+    try:
+        inner = "".join(markup(c) for c in body_el.children)
+        if not inner.strip():
+            return ""
+        soup = BeautifulSoup('<div id="mb-body-html">' + inner + "</div>", "html.parser")
+    except Exception:                              # noqa: BLE001 - 형식이 깨진 메일은 평문으로 보여 준다
+        return ""
+    holder = soup.find(id="mb-body-html")
+    if holder is None:
+        return ""
+    for child in list(holder.children):
+        _clean_html_child(child)
+    # 사진만 있던 자리(<div></div>)처럼 빈 껍데기는 지운다 — 줄 간격만 벌린다
+    for el in holder.find_all(["div", "p", "span", "b", "strong", "i", "em", "u", "a", "li", "ul", "ol", "blockquote"]):
+        if el.find(True) is None and not el.get_text(strip=True):
+            el.decompose()
+    out = "".join(str(c) for c in holder.children).strip()
+    if not out:
+        return ""
+    if len(out) > limit:
+        note = ('<div style="color: #94a3b8; font-size: 11px; margin-top: 6px">'
+                '… 원문이 길어 일부만 표시합니다 · 전체는 ‘웹메일 원본 ↗’에서 확인</div>')
+        return _trim_body_html(holder, max(200, limit - len(note))) + note
+    return out
+
+
 def parse_read(html: str) -> dict:
-    """편지읽기 페이지 → {date, from_raw, from_email, to[], cc[], subject, bodyText, attachments[], images[]}"""
+    """편지읽기 페이지 → {date, from_raw, from_email, to[], cc[], subject, bodyText, bodyHtml, attachments[], images[]}"""
     soup = BeautifulSoup(html, "html.parser")
     hdr = _header_map(soup)
 
@@ -1430,7 +1631,10 @@ def parse_read(html: str) -> dict:
     if body_el is not None:
         body_text = el_text(body_el)
     elif len(soup.select("table")) > 4:
-        body_text = el_text(soup.select("table")[4])
+        body_el = soup.select("table")[4]
+        body_text = el_text(body_el)
+    # v1.2.29 — 표·서식이 살아 있는 원문 HTML (평문 bodyText 는 검색·분류용으로 그대로 둔다)
+    body_html = extract_body_html(body_el)
 
     attachments = _parse_attachments(soup)
 
@@ -1456,6 +1660,7 @@ def parse_read(html: str) -> dict:
         "cc": people("참조"),
         "subject": subject,
         "bodyText": body_text,
+        "bodyHtml": body_html,
         "attachments": attachments,
         "images": images,
     }
@@ -4553,6 +4758,9 @@ def build_item(mail: dict, analysis: dict, contacts: dict[str, dict], now: dt.da
     }
     if mail.get("attachments"):
         item["attachments"] = mail["attachments"]
+    # v1.2.29 — `📄 메일 원문` 에 표·서식을 그대로 그리는 안전한 HTML
+    if mail.get("bodyHtml"):
+        item["bodyHtml"] = str(mail["bodyHtml"])[:BODY_HTML_CHARS]
     # v1.2.21 — 본문 아래 인용 스레드(From:/Sent:/보낸사람:)를 히스토리에 합친다
     merged_thread = merge_quoted_thread(item.get("thread") or [], mail.get("bodyText") or "")
     if merged_thread:
@@ -4713,6 +4921,8 @@ def merge_into_thread(item: dict, new_item: dict) -> None:
         item["attachments"] = new_item["attachments"]
     if new_item.get("bodyText"):
         item["bodyText"] = new_item["bodyText"]
+    if new_item.get("bodyHtml"):                 # v1.2.29 — 최신 회신의 원문 HTML 로 교체
+        item["bodyHtml"] = new_item["bodyHtml"]
     if new_item.get("images"):
         item["images"] = new_item["images"]
         item["imageCount"] = len(new_item["images"])
@@ -4756,6 +4966,66 @@ def refresh_attachment_meta(nm, items: list[dict], *, limit: int = 4) -> int:
             it["attachments"] = new
             fixed += 1
     return fixed
+
+
+def backfill_body_html(nm, items: list[dict], *, limit: int = 20) -> int:
+    """예전 수집분의 원문 HTML(표·서식)을 몇 건씩 되살린다 (v1.2.29) → 채운 건수.
+
+    v1.2.29 이전에 모은 메일은 bodyHtml 이 없어 `📄 메일 원문` 이 평문으로 보인다.
+    최근 받은편지함 항목 중 bodyHtml 이 비어 있고 메일 번호가 있는 것만 다시 읽어 채운다.
+
+    ★ 원문을 읽으면 웹메일이 그 메일을 '읽음'으로 바꾼다. 그래서 읽기 전에 **목록을 한 번 읽어**
+      '안 읽음'이던 메일을 기억해 두고(_note_list), 동기화가 끝날 때 restore_unread() 가
+      원래대로 되돌린다 — 새 메일을 수집할 때와 **같은 경로**를 쓴다.
+      목록에 없는 메일(이미 지워졌거나 옮겨진 것)은 읽지 않는다.
+    """
+    if limit <= 0:
+        return 0
+    cands: list[tuple[str, int, dict]] = []
+    for it in items:
+        if str(it.get("bodyHtml") or "").strip() or it.get("bodyHtmlEmpty"):
+            continue
+        if str(it.get("mailbox") or "inbox") != "inbox":
+            continue
+        m = re.fullmatch(r"[ms]-(\d+)", str(it.get("id") or ""))
+        if not m:
+            continue
+        cands.append((str(it.get("lastAt") or it.get("receivedAt") or ""), int(m.group(1)), it))
+    if not cands:
+        return 0
+    cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    cands = cands[:limit]
+    try:
+        rows = nm.list_mailbox("inbox", pages=1, page_size=100)
+    except Exception:                    # noqa: BLE001 - 목록을 못 읽으면 원문도 읽지 않는다
+        return 0
+    known: dict[int, dict] = {}
+    for r in rows or []:
+        try:
+            known[int(r.get("mf_no"))] = r
+        except (TypeError, ValueError):
+            continue
+    done = 0
+    for _when, mf_no, it in cands:
+        if mf_no not in known:
+            continue                     # 목록에 없는 메일은 열지 않는다(읽음 상태를 되돌릴 수 없다)
+        if known[mf_no].get("unread") or it.get("unread"):
+            try:
+                nm.note_unread("inbox", mf_no)
+            except Exception:            # noqa: BLE001
+                pass
+        try:
+            detail = nm.read_mail("inbox", mf_no)
+        except Exception:                # noqa: BLE001 - 한 건 실패가 동기화를 막지 않는다
+            continue
+        html = str(detail.get("bodyHtml") or "").strip()
+        if not html:
+            it["bodyHtmlEmpty"] = True     # 원문에 서식이 없는 메일 — 다음 주기에 다시 읽지 않는다
+            continue
+        it.pop("bodyHtmlEmpty", None)
+        it["bodyHtml"] = html[:BODY_HTML_CHARS]
+        done += 1
+    return done
 
 
 def apply_sent_reply(items: list[dict], sent: dict, analysis: dict, contacts: dict[str, dict]) -> dict | None:
@@ -4976,6 +5246,11 @@ def sync(args: argparse.Namespace) -> dict:
     ai_retried = retry_ai_pending(gem, nm, items, contacts, thread_cache, report)
     if ai_retried:
         report["aiRetried"] = ai_retried
+    # v1.2.29 — 예전 수집분(표·서식이 없는 기록)의 원문 HTML 을 몇 건씩 채운다.
+    #   읽기 전에 목록에서 '안 읽음'을 기억해 두므로, 끝날 때 restore_unread() 가 원래대로 돌려준다.
+    html_backfilled = backfill_body_html(nm, items, limit=int(getattr(args, "html_backfill", 20) or 0))
+    if html_backfilled:
+        report["bodyHtmlBackfilled"] = html_backfilled
 
     def restore_unread() -> None:
         """v1.2.28 — 본문을 읽으며 '읽음'이 된 반편지함 메일을 원래 '안 읽음'으로 되돌린다.
@@ -4992,7 +5267,7 @@ def sync(args: argparse.Namespace) -> dict:
 
     if (not inbox and not sent and not is_new and not contacts_added and not inferred
             and not drafts_refreshed and not to_repaired and not hist_merged and not att_cleaned
-            and not ai_retried):
+            and not ai_retried and not html_backfilled):
         report["changed"] = False
         restore_unread()
         return report
@@ -5060,7 +5335,7 @@ def sync(args: argparse.Namespace) -> dict:
         if getattr(gem, "withdrawn", False):
             report["geminiFallback"] = True
     changed = bool(refreshed or drafts_refreshed or added or report["replied"] or contacts_added or inferred
-                   or to_repaired or att_fixed or hist_merged or att_cleaned or ai_retried
+                   or to_repaired or att_fixed or hist_merged or att_cleaned or ai_retried or html_backfilled
                    or any(m.get("merged_into") for m in report["new_inbox"]))
     if is_new:
         changed = True      # 첫 실행이면 메일이 0건이어도 보드를 만든다(페이지가 열리도록)
@@ -5272,6 +5547,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-new", type=int, default=40, help="한 번에 처리할 신규 메일 상한")
     ap.add_argument("--attach-refresh", dest="attach_refresh", type=int, default=4,
                     help="예전 메일의 첨부 목록을 한 실행에 몇 건까지 다시 읽을지(기본 4, 0=끔)")
+    ap.add_argument("--html-backfill", dest="html_backfill", type=int, default=20,
+                    help="원문 HTML(표·서식)이 없는 예전 메일을 한 실행에 몇 건까지 다시 읽을지(기본 20, 0=끔)")
     ap.add_argument("--no-thread-merge", dest="thread_merge", action="store_false", default=True,
                     help="같은 제목 스레드 병합을 끄고 메일마다 항목 생성")
     ap.add_argument("--no-track-replies", dest="track_replies", action="store_false", default=True,

@@ -71,7 +71,7 @@ import backfill_archive as bfa  # noqa: E402  (scripts/backfill_archive.py — �
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 
-VERSION = "1.2.28"
+VERSION = "1.2.29"
 APP_NAME = "CHUNIL Smart Mail Portal"
 KST = dt.timezone(dt.timedelta(hours=9))
 COOKIE_NAME = "chunil_portal"
@@ -1152,6 +1152,15 @@ def run_sync(uid: str, *, reason: str = "auto", force_contacts: bool = False) ->
             if ai_retried:
                 atomic_write_json(board_path, board, mode=0o600)
                 print(f"[sync] {uid} aiPending 재분석 {ai_retried}건 채움", flush=True)
+            # v1.2.29 — 새 메일이 없어도 예전 수집분의 원문 HTML(표·서식)을 몇 건씩 채운다
+            try:
+                html_filled = sm.backfill_body_html(nm, board["items"], limit=20)
+            except Exception as e:  # noqa: BLE001 - 백필 실패가 동기화를 막지 않는다
+                html_filled = 0
+                print(f"[sync] {uid} 원문 HTML 백필 경고: {type(e).__name__}: {str(e)[:160]}", flush=True)
+            if html_filled:
+                atomic_write_json(board_path, board, mode=0o600)
+                print(f"[sync] {uid} 예전 메일 원문 HTML {html_filled}건 채움", flush=True)
             restore_unread()
             set_status(uid, state="ready", phase="done", progress=100,
                        message=("새 메일 없음 — 최신 상태입니다" if not ai_retried
@@ -1231,6 +1240,14 @@ def run_sync(uid: str, *, reason: str = "auto", force_contacts: bool = False) ->
             print(f"[sync] {uid} 첨부 목록 보정 경고: {type(e).__name__}: {str(e)[:160]}", flush=True)
         if atts_fixed:
             print(f"[sync] {uid} 사진 첨부 목록 {atts_fixed}건 다시 읽음", flush=True)
+        # v1.2.29 — 예전 수집분의 원문 HTML(표·서식)을 몇 건씩 채운다(읽는 동안 '안 읽음'은 restore_unread 가 되돌린다)
+        try:
+            html_filled = sm.backfill_body_html(nm, board["items"], limit=20)
+        except Exception as e:  # noqa: BLE001 - 백필 실패가 동기화를 막지 않는다
+            html_filled = 0
+            print(f"[sync] {uid} 원문 HTML 백필 경고: {type(e).__name__}: {str(e)[:160]}", flush=True)
+        if html_filled:
+            print(f"[sync] {uid} 예전 메일 원문 HTML {html_filled}건 채움", flush=True)
         # ── 메타
         #  첫 실행은 지금 모은 메일에서 직급을 한 번 더 추론한다(위에는 쌓인 기록이 없었으므로)
         if sm.ensure_owner_title(board, sent_texts=title_sent, inbox_texts=title_inbox):
