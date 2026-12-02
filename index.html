@@ -383,6 +383,7 @@
   .side-card .sc-mv.on{background:var(--brand); border-color:var(--brand); color:#fff}
   .side-card.mail{border-left:2px solid var(--brand)}
   .side-card.cus{border-left:2px solid var(--orange)}
+  .day .ev.done{background:#f4f4f5; color:var(--ink-3); text-decoration:line-through; text-decoration-color:var(--ink-3)}
   .cal-top{display:flex; align-items:center; gap:8px; margin-bottom:8px}
   .cal-title{font-size:13.5px; font-weight:600; letter-spacing:-.01em}
   .cal-title .cap{font-size:10.5px; font-weight:500; color:var(--ink-3); margin-left:6px}
@@ -938,6 +939,9 @@
   /* ✅ 완료한 수기 일정 — 카드·배지를 차분하게 (v1.2.21 #9450) */
   .side-card.cus.is-done{opacity:.66}
   .side-card.cus.is-done .sc-t{text-decoration:line-through; text-decoration-color:var(--ink-3)}
+  /* v1.2.30 — ✅ 완료한 ‘등록한 메일’도 캘린더 카드에서 같은 모양으로 (지우지 않고 완료로 남긴다) */
+  .side-card.mail.is-done{opacity:.66}
+  .side-card.mail.is-done .sc-t{text-decoration:line-through; text-decoration-color:var(--ink-3)}
   .cus-acts .ca.done.on{background:var(--green-weak); border-color:#cbeadd; color:var(--green)}
   /* ---------- ⚙️ 분류 규칙 설정 ---------- */
   #rulesModal{position:fixed; inset:0; z-index:72; display:none; align-items:center; justify-content:center; padding:16px}
@@ -1109,10 +1113,22 @@
   .bf-sec-h .bf-ico{font-size:12.5px; line-height:1}
   .bf-sec-h .bf-st{font-size:12.3px; font-weight:700; color:var(--ink); letter-spacing:-.01em}
   .bf-sec-h .bf-n{margin-left:auto; font-size:10.8px; font-weight:600; color:var(--ink-3); font-variant-numeric:tabular-nums}
+  /* v1.2.30 — 한 줄 = [이동하는 줄][✓ 완료]. 줄을 눌러도 브리핑은 닫히지 않고 그 줄만 완료로 빠진다 */
+  .bf-item{display:flex; align-items:center; gap:6px; margin:0 -8px; border-radius:6px}
+  .bf-item:hover{background:#fafafa}
   .bf-row{display:flex; align-items:flex-start; gap:10px; width:calc(100% + 16px); margin:0 -8px; text-align:left;
     border:none; background:none; padding:5px 8px; cursor:pointer; font-family:inherit; border-radius:6px}
+  .bf-item .bf-row{flex:1 1 auto; width:auto; min-width:0; margin:0; background:none}
+  .bf-item .bf-row:hover{background:transparent}
   .bf-row:hover{background:#fafafa}
   .bf-row:focus-visible{outline:2px solid var(--brand); outline-offset:1px}
+  .bf-done-btn{flex:none; align-self:center; border:1px solid var(--line); background:#fff; color:var(--ink-3);
+    font-family:inherit; font-size:10.5px; font-weight:700; line-height:1; letter-spacing:-.01em;
+    padding:4px 7px; border-radius:5px; cursor:pointer; white-space:nowrap;
+    transition:background .12s, color .12s, border-color .12s, transform .06s}
+  .bf-done-btn:hover{background:var(--green-weak); border-color:#cbeadd; color:var(--green)}
+  .bf-done-btn:active{transform:scale(.96)}
+  .bf-done-btn:focus-visible{outline:2px solid var(--brand); outline-offset:1px}
   .bf-main{flex:1; min-width:0}
   .bf-row .bf-tt{display:block; font-size:12.6px; font-weight:600; color:var(--ink); letter-spacing:-.01em;
     overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
@@ -1145,8 +1161,10 @@
     .bf-cnt{margin-left:0; flex:1 1 100%}
     .bf-body{padding:2px 14px 6px}
     .bf-row{width:calc(100% + 12px); margin:0 -6px; padding:5px 6px}
+    .bf-item{margin:0 -6px; gap:5px}
     .bf-row .bf-tt{font-size:12.2px}
     .bf-row .bf-ac{font-size:10.9px}
+    .bf-done-btn{font-size:10px; padding:3px 6px}
     .bf-foot{padding:10px 14px 12px}
     .bf-acts{justify-content:space-between}
     .bf-acts .btn{flex:1 1 0; padding-left:8px; padding-right:8px}
@@ -1339,6 +1357,7 @@
     .day .dotrow{display:flex; gap:2px; flex-wrap:wrap; justify-content:flex-end}
     .day .dotrow i{width:4px;height:4px;border-radius:999px;background:var(--violet); display:inline-block}
     .day .dotrow i.urgent{background:var(--red)}
+    .day .dotrow i.done{background:#d4d4d8}
     .day .dn .cnt{margin-left:0; margin-right:auto}
     #drawer{left:0; right:0; top:auto; bottom:0; height:min(86vh,760px); width:auto;
       border-left:none; border-top:1px solid var(--line); border-radius:10px 10px 0 0;
@@ -1648,7 +1667,7 @@
       </div>
     </div>
     <div class="wrap hd-sub">
-      <span class="ver-badge" id="verBadge" title="현재 화면 버전">v1.2.29</span>
+      <span class="ver-badge" id="verBadge" title="현재 화면 버전">v1.2.30</span>
       <button type="button" class="wx-chip" id="wxBar" aria-expanded="false" aria-controls="wxBody" title="눌러서 시간별·7일 예보 보기">
         <span class="wx-ico">🌤️</span><span class="wx-loc">인천 부평</span><span class="wx-t" id="wxTemp">—</span>
         <span class="wx-al" id="wxAlert"></span>
@@ -1879,7 +1898,7 @@
 
   /* 🏷️ 화면 버전 — 포털 모드는 서버가 <head>에 넣어 준 window.__PORTAL_VERSION__ 이 우선,
      GitHub Pages(정적) 사본은 이 파일의 버전을 쓴다. */
-  const APP_VER = String(window.__PORTAL_VERSION__ || "1.2.29").replace(/^v/i, "");
+  const APP_VER = String(window.__PORTAL_VERSION__ || "1.2.30").replace(/^v/i, "");
   /* 🌃 왼쪽 사옥 배너 — 일출 ↔ 야경 30초 주기 전환 (#10275: 30초 · #10263: 블러+페이드).
      두 사진을 CSS 로 겹쳐 두고 30초(30,000ms)마다 .is-night 를 토글한다(2.6초 블러+크로스페이드).
      팝업·알림 없음, 토큰 소비 0. 새로고침하면 다시 일출부터 시작한다. */
@@ -2600,6 +2619,7 @@ try { view.calOpen = localStorage.getItem(LS.cal) === "1"; } catch (e) {}
     markSeenAll([id]);
     renderKpi(); renderSeg(); renderCalendar(); renderList();
     if (view.openId === id) $("drawerContent").innerHTML = drawerHtml(it);
+    if (briefIsOpen()) briefRender();      /* v1.2.30 — 브리핑에서 ✓ 완료한 줄이 그 자리에서 빠진다 */
     toast(done ? "✅ 확인 — 기본 목록에서 치었습니다 (검색·‘완료 포함’에서 다시 볼 수 있음)" : "↩ 완료를 취소해 목록으로 돌렸습니다");
   }
   /* 🔴 즉시 확인 · 🟡 흐름 참고 · ⚪ 기록 보관 · 📌 고정 · ⏳ 미회신 — 보이는 항목을 한꺼번에 선택해 일괄 처리
@@ -3204,13 +3224,14 @@ try { view.calOpen = localStorage.getItem(LS.cal) === "1"; } catch (e) {}
       .sort((a, b) => String(b.date).localeCompare(String(a.date)));
   }
 
-  /* 📌 수기 일정 줄 — 지난 일정은 ‘지연 (11/23)’ 배지 */
+  /* 📌 수기 일정 줄 (① 🔥) — 지난 일정은 ‘지연 (11/23)’ 배지. 오른쪽 ✓ 완료로 브리핑에서만 뺀다 */
   function bfCusRow(c, sub, badge) {
-    return '<button type="button" class="bf-row" data-bf-go="cus" data-bf-id="' + esc(c.id) + '"' +
+    const row = '<button type="button" class="bf-row" data-bf-go="cus" data-bf-id="' + esc(c.id) + '"' +
       ' title="' + esc(c.title + " — 누르면 캘린더 그 날짜로 이동") + '">' +
       '<span class="bf-main"><span class="bf-tt">' + esc(c.title) + "</span>" +
-      '<span class="bf-ac">' + esc(bfClip(sub || c.memo || "수기 일정 · 캘린더에서 ✅ 완료를 누르면 브리핑에서 빠집니다")) +
+      '<span class="bf-ac">' + esc(bfClip(sub || c.memo || "수기 일정 · 오른쪽 ✓ 완료를 누르면 브리핑에서 빠집니다 (캘린더엔 완료로 유지)")) +
       "</span></span>" + bfBadgeHtml(badge) + "</button>";
+    return bfItem(row, "cus", c.id);
   }
   function bfCusBadge(c) {
     const dd = diffDays(c.date, todayY());
@@ -3271,10 +3292,25 @@ try { view.calOpen = localStorage.getItem(LS.cal) === "1"; } catch (e) {}
   }
 
   function bfMailRow(it, sub, badge) {
-    return '<button type="button" class="bf-row" data-bf-go="mail" data-bf-id="' + esc(it.id) + '"' +
+    const row = '<button type="button" class="bf-row" data-bf-go="mail" data-bf-id="' + esc(it.id) + '"' +
       ' title="' + esc(it.title + " — 누르면 메일 상세로 이동") + '">' +
       '<span class="bf-main"><span class="bf-tt">' + esc(it.title) + "</span>" +
       '<span class="bf-ac">' + sub + "</span></span>" + bfBadgeHtml(badge) + "</button>";
+    return bfItem(row, "mail", it.id);
+  }
+
+  /* ── ✓ 완료 버튼 (v1.2.30) ─────────────────────────────────────────────
+     브리핑 줄 오른쪽의 작은 버튼. 누르면 브리핑에서만 그 줄이 빠지고,
+     수기 일정은 캘린더에 ✅ 완료로, 메일은 보드·캘린더에 완료로 그대로 남는다(지우지 않는다). */
+  function bfDoneBtn(kind, id) {
+    const tip = kind === "cus"
+      ? "✓ 완료 — 브리핑에서 빼고 캘린더에 ✅ 완료로 남깁니다 (일정은 지워지지 않습니다)"
+      : "✓ 완료 — 브리핑에서 빼고 보드에서 완료 처리합니다 (캘린더에는 완료로 남습니다)";
+    return '<button type="button" class="bf-done-btn" data-bf-done="' + esc(kind) + '" data-bf-id="' + esc(id) + '"' +
+      ' title="' + esc(tip) + '" aria-label="✓ 완료 처리">✓ 완료</button>';
+  }
+  function bfItem(rowHtml, kind, id) {
+    return '<div class="bf-item">' + rowHtml + bfDoneBtn(kind, id) + "</div>";
   }
 
   function briefBodyHtml(d) {
@@ -3309,11 +3345,12 @@ try { view.calOpen = localStorage.getItem(LS.cal) === "1"; } catch (e) {}
           if (x.n) sub = (sub ? sub + " · " : "") + "관련 메일 " + x.n + "건 · 자료 검토";
           if (!sub) sub = x.kind === "mail" ? "캘린더에 등록한 메일" : "메모 없음";
           const go = x.kind === "cus" ? "cus" : "mail";
-          return '<button type="button" class="bf-row" data-bf-go="' + go + '" data-bf-id="' + esc(x.id) + '"' +
+          const row = '<button type="button" class="bf-row" data-bf-go="' + go + '" data-bf-id="' + esc(x.id) + '"' +
             ' title="' + esc(x.title + " — " + (x.kind === "cus" ? "관련 메일·캘린더로 이동" : "메일 상세로 이동")) + '">' +
             '<span class="bf-main"><span class="bf-tt">' + esc(x.title) + "</span>" +
             '<span class="bf-ac">' + esc(bfClip(sub)) + "</span></span>" +
             bfBadgeHtml({ t: x.day, hot: false }) + "</button>";
+          return bfItem(row, go, x.id);
         }).join("") + "</div>";
     }
 
@@ -3426,6 +3463,23 @@ try { view.calOpen = localStorage.getItem(LS.cal) === "1"; } catch (e) {}
       toast("인천 부평 시간별·7일 예보를 열었습니다", 2400);
     }
   }
+  /* ✓ 완료 (v1.2.30) — 브리핑 줄에서 바로 완료. 브리핑 모달은 닫지 않는다.
+     · 수기 일정: cusSetDone(id, true) → 캘린더에 ✅ 완료로 남고 브리핑 ①·📅에서 빠진다
+     · 메일: setDone(it.id, true) → 보드·캘린더에 완료로 남고 브리핑 ①·③에서 빠진다 */
+  function briefDone(kind, id) {
+    if (!id) return;
+    if (kind === "cus") {
+      const c = cusById(id);
+      if (!c) { toast("이 일정을 찾지 못했습니다"); return; }
+      if (!c.done) cusSetDone(id, true);
+      briefRender();
+      return;
+    }
+    const it = byId(id);
+    if (!it) { toast("이 메일을 찾지 못했습니다"); return; }
+    if (!isDone(it)) setDone(it.id, true);   /* setDone 이 보드·캘린더·브리핑을 함께 다시 그린다 */
+    else briefRender();
+  }
   function briefCanAuto() {
     if (!DATA || briefIsOpen()) return false;
     if (briefHiddenToday()) return false;
@@ -3440,6 +3494,8 @@ try { view.calOpen = localStorage.getItem(LS.cal) === "1"; } catch (e) {}
 
   $("briefBtn").addEventListener("click", () => briefOpen());
   $("briefModal").addEventListener("click", (e) => {
+    const dn = e.target.closest("[data-bf-done]");
+    if (dn) { briefDone(dn.dataset.bfDone, dn.dataset.bfId); return; }
     if (e.target.closest("#bfHideToday")) { briefClose("hide"); return; }
     const go = e.target.closest("[data-bf-go]");
     if (go) { briefJump(go.dataset.bfGo, go.dataset.bfId); return; }
@@ -3673,10 +3729,14 @@ try { view.calOpen = localStorage.getItem(LS.cal) === "1"; } catch (e) {}
   /* 📅 등록한 메일 카드의 옮기기 인라인 폼 상태 — 60초 자동 갱신에도 입력값을 잃지 않게 */
   let CAL_MOVE = null, CAL_MOVE_DRAFT = "";
   /* 📅 등록한 메일 카드 — 📌 개인/구두 일정 카드와 같은 모양:
-     위(제목) · 가운데(발신자·날짜·메모) · 아래 버튼 줄 [✏️ 수정] [📅 옮기기] [✕ 삭제] → 인라인 폼 */
+     위(제목) · 가운데(발신자·날짜·메모) · 아래 버튼 줄 [✅ 완료] [✏️ 수정] [📅 옮기기] [✕ 삭제] → 인라인 폼
+     v1.2.30 — 수기 일정과 같이 ✅ 완료 / ↩️ 완료 취소로 브리핑·D-3 추적에서 바로 뺀다(캘린더에는 남긴다) */
   function calActsHtml(it) {
-    const id = esc(it.id);
+    const id = esc(it.id), done = isDone(it);
     return '<div class="cus-acts">' +
+      '<button type="button" class="ca done' + (done ? " on" : "") + '" data-done-tog="' + id + '" aria-pressed="' + (done ? "true" : "false") + '" title="' +
+        (done ? "완료를 취소하고 다시 추적합니다(브리핑에 다시 올라옵니다)" : "✅ 완료 — 브리핑·D-3 추적에서 빼고 캘린더에는 완료로 남깁니다") + '">' +
+        (done ? "↩️ 완료 취소" : "✅ 완료") + "</button>" +
       '<button type="button" class="ca' + (CAL_EDIT === it.id ? " on" : "") + '" data-cal-edit="' + id + '" title="캘린더에 보이는 제목·메모를 고칩니다 (원본 메일 제목은 그대로)">✏️ 수정</button>' +
       '<button type="button" class="ca' + (CAL_MOVE === it.id ? " on" : "") + '" data-cal-move="' + id + '" title="제목은 그대로 두고 등록 날짜만 다른 날로 옮깁니다">📅 옮기기</button>' +
       '<button type="button" class="ca del" data-cal-tog="' + id + '" title="캘린더에서 빼기 (삭제) — 원본 메일은 그대로 남습니다" aria-label="캘린더에서 빼기">✕ 삭제</button></div>';
@@ -3694,9 +3754,10 @@ try { view.calOpen = localStorage.getItem(LS.cal) === "1"; } catch (e) {}
   }
   function sideCardMail(it) {
     const editing = CAL_EDIT === it.id, moving = CAL_MOVE === it.id;
-    const reg = calDate(it), memo = calMemo(it);
-    return '<div class="side-card mail' + (editing || moving ? " open" : "") + '" data-open="' + esc(it.id) + '" role="button" tabindex="0" title="누르면 메일 상세 열기">' +
-      '<div class="sc-top"><span class="badge b-cal on">📅 ' + esc(reg ? String(reg).slice(5).replace("-", "/") : "등록") + '</span><span class="sc-t">' + esc(calTitle(it)) + '</span></div>' +
+    const reg = calDate(it), memo = calMemo(it), done = isDone(it);
+    return '<div class="side-card mail' + (done ? " is-done" : "") + (editing || moving ? " open" : "") + '" data-open="' + esc(it.id) + '" role="button" tabindex="0" title="누르면 메일 상세 열기">' +
+      '<div class="sc-top"><span class="badge ' + (done ? "b-done" : "b-cal on") + '">' +
+        esc(done ? "✅ 완료" : "📅 " + (reg ? String(reg).slice(5).replace("-", "/") : "등록")) + '</span><span class="sc-t">' + esc(calTitle(it)) + '</span></div>' +
       '<div class="sc-m">' + esc(it.sender) + " · " + esc((it.receivedAt || "").slice(0, 10)) + '</div>' +
       (memo ? '<div class="sc-m">' + esc(memo) + '</div>' : "") +
       (editing || moving ? "" : '<div class="sc-m">🔗 메일 원문 보기</div>') +
@@ -3980,15 +4041,24 @@ try { view.calOpen = localStorage.getItem(LS.cal) === "1"; } catch (e) {}
     toast("📌 일정을 넣었습니다 — " + d + " · " + t.slice(0, 24));
     return true;
   }
+  /* ✅ 수기 일정 완료 상태 지정 (v1.2.30) — 캘린더 카드의 ✅/↩️ 와 브리핑의 ✓ 완료가 같은 저장을 쓴다 */
+  function cusSetDone(id, done) {
+    const c = cusById(id);
+    if (!c) return null;
+    if (done) { c.done = true; c.doneAt = new Date().toISOString(); }
+    else { delete c.done; delete c.doneAt; }
+    cusSave();                       /* localStorage + ☁️ 동기화(mbSyncMark("cus")) */
+    renderAll();                     /* 카드 배지·브리핑·D-3·KPI 즉시 갱신 */
+    if (briefIsOpen()) briefRender();
+    return c;
+  }
   /* ✅ 수기 일정 완료 토ggle — mb_cal_custom_v1(cus) 에 done 을 저장하고 화면·브리핑을 바로 다시 그린다 (v1.2.21 #9450) */
   function cusToggleDone(id) {
     const c = cusById(id);
     if (!c) return;
-    if (c.done) { delete c.done; delete c.doneAt; }
-    else { c.done = true; c.doneAt = new Date().toISOString(); }
-    cusSave();                       /* localStorage + ☁️ 동기화(mbSyncMark("cus")) */
-    renderAll();                     /* 카드 배지·브리핑·D-3·KPI 즉시 갱신 */
-    toast(c.done ? "‘" + c.title + "’ 완료로 표시했습니다" : "‘" + c.title + "’ 다시 추적합니다");
+    const n = cusSetDone(id, !c.done);
+    if (!n) return;
+    toast(n.done ? "‘" + n.title + "’ 완료로 표시했습니다" : "‘" + n.title + "’ 다시 추적합니다");
   }
   function cusDel(id) {
     const list = cusLoad(), i = list.findIndex((c) => c.id === id);
@@ -4302,11 +4372,11 @@ try { view.calOpen = localStorage.getItem(LS.cal) === "1"; } catch (e) {}
       let inner = '<div class="dn">' + d + (total ? '<span class="cnt">' + total + "</span>" : "") + "</div>";
       if (hol) inner += '<span class="hn">' + esc(hol) + "</span>";
       if (total) {
-        if (cus.length) inner += '<span class="ev cus">📌 ' + esc(shortTitle({ title: cus[0].title })) + "</span>";
-        else inner += list.slice(0, 1).map((it) => '<span class="ev' + (it.urgency === "urgent" ? " urgent" : "") + '">' + esc(shortTitle(it)) + "</span>").join("");
+        if (cus.length) inner += '<span class="ev cus' + (cus[0].done ? " done" : "") + '">📌 ' + esc(shortTitle({ title: cus[0].title })) + "</span>";
+        else inner += list.slice(0, 1).map((it) => '<span class="ev' + (it.urgency === "urgent" ? " urgent" : "") + (isDone(it) ? " done" : "") + '">' + esc(shortTitle(it)) + "</span>").join("");
         if (total > 1) inner += '<span class="ev">+' + (total - 1) + "건</span>";
         inner += '<div class="dotrow">' + cus.slice(0, 2).map(() => '<i class="urgent"></i>').join("") +
-          list.slice(0, 4).map((it) => '<i class="' + (it.urgency === "urgent" ? "urgent" : "") + '"></i>').join("") + "</div>";
+          list.slice(0, 4).map((it) => '<i class="' + (isDone(it) ? "done" : (it.urgency === "urgent" ? "urgent" : "")) + '"></i>').join("") + "</div>";
       }
       cells.push('<div class="day' + (total ? " has" : "") + (wd === 0 ? " sun" : (wd === 6 ? " sat" : "")) + (hol ? " hol" : "") +
         (isToday ? " today" : "") + (isSel ? " sel" : "") + '" data-day="' + key + '" role="button" tabindex="0">' + inner + "</div>");
@@ -7090,6 +7160,9 @@ try { view.calOpen = localStorage.getItem(LS.cal) === "1"; } catch (e) {}
     const cl = e.target.closest("[data-cus-del]");
     if (cl) { e.preventDefault(); e.stopPropagation(); cusDel(cl.dataset.cusDel); return; }
     if (cusActionClick(e)) { e.preventDefault(); e.stopPropagation(); return; }
+    /* v1.2.30 — 📅 등록한 메일 카드의 ✅ 완료 / ↩️ 완료 취소 (카드 클릭 → 메일 열림으로 번지지 않게) */
+    const md = e.target.closest("[data-done-tog]");
+    if (md) { e.preventDefault(); e.stopPropagation(); const it = byId(md.dataset.doneTog); if (it) setDone(it.id, !isDone(it)); return; }
     if (e.target.closest("form[data-cus-form]")) return;  /* 폼 안 입력은 카드 선택으로 번지지 않게 */
     const ce = e.target.closest("[data-cal-edit]");
     if (ce) { e.preventDefault(); e.stopPropagation(); calEditOpen(ce.dataset.calEdit); return; }
