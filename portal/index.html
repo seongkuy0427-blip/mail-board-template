@@ -109,16 +109,8 @@
      배너가 화면에 없거나(좁은 창) 탭이 가려지면 JS 가 그리기 루프를 멈춰 CPU 를 쓰지 않는다. */
   .left-banner .lb-fx{position:absolute; inset:0; display:block; width:100%; height:100%;
     pointer-events:none; z-index:2}
-  /* 지금 무슨 날씨인지 — 오른쪽 위 구석의 작은 알약 하나(제목과 겹치지 않는 자리) */
-  .left-banner .lb-wx-tag{position:absolute; top:9px; right:9px; z-index:4;
-    padding:2px 8px 3px; border-radius:999px; white-space:nowrap;
-    font-size:clamp(8.5px, calc(var(--lbw) * .031), 10.8px); font-weight:600; letter-spacing:.01em;
-    color:rgba(255,255,255,.93); background:rgba(6,12,24,.42);
-    border:1px solid rgba(255,255,255,.18);
-    backdrop-filter:blur(3px); -webkit-backdrop-filter:blur(3px);
-    text-shadow:0 1px 3px rgba(0,0,0,.55);
-    opacity:0; transition:opacity .9s ease}
-  .left-banner .lb-wx-tag.on{opacity:1}
+  /* v1.2.33 — 사용자: "오른쪽 위에 굳이 단풍인지 비인지 뭔지 설명할 필요가 있어??"
+     → 지금 날씨를 알려 주던 우상단 알약 배지는 HTML·CSS·JS 에서 모두 걷어냈다(다시 넣지 않는다). */
 
   /* 상단 11% 지점에 가로 타이틀 블록 — 위 여백을 줄여 하늘 꼭대기에 당당하게 */
   .left-banner .lb-txt{position:absolute; z-index:3; top:11%; left:10px; right:10px; text-align:center}
@@ -1648,7 +1640,6 @@
       <span class="lb-sub">70년의 경험에 혁신을 더하다</span>
     </span>
     <span class="lb-foot">CHUNIL CARGO TRANSPORTATION</span>
-    <span class="lb-wx-tag">☀️ 맑음</span>
   </aside>
   <header>
     <div class="wrap hd">
@@ -1683,7 +1674,7 @@
       </div>
     </div>
     <div class="wrap hd-sub">
-      <span class="ver-badge" id="verBadge" title="현재 화면 버전">v1.2.32</span>
+      <span class="ver-badge" id="verBadge" title="현재 화면 버전">v1.2.33</span>
       <button type="button" class="wx-chip" id="wxBar" aria-expanded="false" aria-controls="wxBody" title="눌러서 시간별·7일 예보 보기">
         <span class="wx-ico">🌤️</span><span class="wx-loc">인천 부평</span><span class="wx-t" id="wxTemp">—</span>
         <span class="wx-al" id="wxAlert"></span>
@@ -1922,7 +1913,7 @@
 
   /* 🏷️ 화면 버전 — 포털 모드는 서버가 <head>에 넣어 준 window.__PORTAL_VERSION__ 이 우선,
      GitHub Pages(정적) 사본은 이 파일의 버전을 쓴다. */
-  const APP_VER = String(window.__PORTAL_VERSION__ || "1.2.32").replace(/^v/i, "");
+  const APP_VER = String(window.__PORTAL_VERSION__ || "1.2.33").replace(/^v/i, "");
   /* 🌃 왼쪽 사옥 배너 — 일출 ↔ 야경 30초 주기 전환 (#10275: 30초 · #10263: 블러+페이드).
      두 사진을 CSS 로 겹쳐 두고 30초(30,000ms)마다 .is-night 를 토글한다(2.6초 블러+크로스페이드).
      팝업·알림 없음, 토큰 소비 0. 새로고침하면 다시 일출부터 시작한다. */
@@ -1940,33 +1931,42 @@
      · 그림은 전부 브라우저 안에서 — 이미지 파일·토큰·외부 API 호출 없음(사용량 0).
      · 배너가 화면에 없으면(offsetWidth===0) · 탭이 가려지면(document.hidden) rAF 루프를 멈춘다.
        창 크기 변화·탭 복귀 때 스스로 다시 켠다. DPR 은 최대 2 까지만 반영해 선명하게 그린다.
-     · 움직임 줄이기(prefers-reduced-motion) 설정과 무관하게 동작한다 — 회사 PC 는 이 설정이 켜져 있다. */
+     · 움직임 줄이기(prefers-reduced-motion) 설정과 무관하게 동작한다 — 회사 PC 는 이 설정이 켜져 있다.
+     · v1.2.33 사용자: ① 벚꽃을 분홍 대신 하얀색으로 ② 우상단 날씨 알약은 없애라
+       ③ "효과가 너무 중앙쪽에서 오른쪽 밑으로만 나오는 경향" → 입자 생성·재생성을 배너 폭 밖까지
+          넓히고 바람을 완만하게 해 다섯 가지가 모두 화면 전체에 고르게 퍼지게 했다. */
   (function bannerWeather() {
     const box = document.querySelector(".left-banner");
     if (!box) return;
     const cv = box.querySelector(".lb-fx");
-    const tag = box.querySelector(".lb-wx-tag");
     if (!cv) return;
     const ctx = cv.getContext ? cv.getContext("2d") : null;
     if (!ctx) return;
 
     const HOLD_MS = 12 * 1000;   /* 한 날씨를 보여 주는 시간 — 사용자: "10초나 15초" → 12초 */
     const FADE_MS = 1400;        /* 다음 날씨로 녹아드는 시간(이전 입자는 옅게, 새 입자는 짙게) */
-    const NIGHT_FADE = 2.6;      /* CSS 사진 전환(2.6초)과 같은 속도로 밤 효과(반딧불이·별똥별)를 올리고 내린다 */
-    const MODES = [
-      { key: "sun", label: "☀️ 맑음" },
-      { key: "bloom", label: "🌸 벚꽃" },
-      { key: "rain", label: "🌧️ 비" },
-      { key: "autumn", label: "🍂 단풍" },
-      { key: "snow", label: "❄️ 눈" }
+    /* ☀️ 낮 — 12초마다 맑음 → 벚꽃 → 비 → 단풍 → 눈 (알약용 이름표는 v1.2.33 에서 제거) */
+    const MODES_DAY = [
+      { key: "sun" },
+      { key: "bloom" },
+      { key: "rain" },
+      { key: "autumn" },
+      { key: "snow" }
+    ];
+    /* 🌙 밤 — 낮/밤에 맞게(v1.2.33 사용자: "밤 낮에 맞게끔 나오게 조정해주고").
+       밤사진 위에 단풍·벚꽃·햇살은 어색하므로 밤에는 별하늘·밤비·밤눈 세 가지만 돈다. */
+    const MODES_NIGHT = [
+      { key: "sky" },
+      { key: "nrain" },
+      { key: "nsnow" }
     ];
     const TAU = Math.PI * 2;
 
     let W = 0, H = 0, DPR = 1;
     let raf = 0, last = 0, clock = 0;
-    let cur = 0, prev = -1, switchedAt = 0, nightAmt = 0, tagTimer = 0;
+    let setModes = MODES_DAY;    /* 지금 시간대(낮/밤)의 모드 목록 */
+    let curIdx = 0, cur = MODES_DAY[0].key, prev = "", switchedAt = 0;
     const parts = {};   /* 모드별 입자 — 크기가 바뀌면 비우고 새 크기로 다시 만든다 */
-    let night = null;   /* 반딧불이 · 별똥별 */
 
     const rnd = function (a, b) { return a + Math.random() * (b - a); };
     const clamp = function (v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); };
@@ -1979,7 +1979,7 @@
         const dust = [];
         for (let i = 0; i < n; i++) {
           dust.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(0.7, 2.2), vy: rnd(-16, -4),
-            vx: rnd(-3, 9), ph: rnd(0, TAU), tw: rnd(0.9, 2.4) });
+            vx: rnd(-5, 7), ph: rnd(0, TAU), tw: rnd(0.9, 2.4) });
         }
         const rays = [];
         for (let i = 0; i < 6; i++) {
@@ -1990,25 +1990,22 @@
       },
       draw: function (s, a, dt, t) {
         if (a <= 0.002) return;
-        /* 야경에서는 따뜻한 햇살 대신 은은한 달빛(푸른 기운)으로 — 낮/밤 분위기를 확실히 나뉜다 */
-        const n = nightAmt;
-        const mul = 1 - 0.35 * n;
-        const rayMul = 1 - 0.85 * n;   /* 밤에는 빛줄기를 거의 지워 별이 잘 보이게 */
-        const gr = Math.round(255 - 55 * n), gg = Math.round(222 - 2 * n), gb = Math.round(158 + 97 * n);
+        /* 해는 이제 낮에만 그린다 — 밤에는 별하늘 모드(M.sky)가 따로 있다(v1.2.33). */
+        const gr = 255, gg = 222, gb = 158;
         const gx = W * 0.5, gy = H * 0.23, R = Math.max(W, H) * 0.66;
         const pulse = 0.5 + 0.5 * Math.sin(t * 0.6);
         const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, R);
         g.addColorStop(0, "rgba(" + gr + "," + gg + "," + gb + ","
-          + (a * (0.18 + 0.10 * pulse) * mul).toFixed(3) + ")");
-        g.addColorStop(0.42, "rgba(" + gr + "," + gg + "," + gb + "," + (a * 0.085 * mul).toFixed(3) + ")");
+          + (a * (0.18 + 0.10 * pulse)).toFixed(3) + ")");
+        g.addColorStop(0.42, "rgba(" + gr + "," + gg + "," + gb + "," + (a * 0.085).toFixed(3) + ")");
         g.addColorStop(1, "rgba(" + gr + "," + gg + "," + gb + ",0)");
         ctx.fillStyle = g;
         ctx.fillRect(0, 0, W, H);
-        const rr2 = Math.round(255 - 50 * n), rg2 = Math.round(231 - 6 * n), rb2 = Math.round(177 + 78 * n);
+        const rr2 = 255, rg2 = 231, rb2 = 177;
         for (let i = 0; i < s.rays.length; i++) {
           const r = s.rays[i];
           const x = r.x + Math.sin(t * r.sp + r.ph) * W * 0.05;
-          const al = a * (0.030 + 0.048 * (0.5 + 0.5 * Math.sin(t * 0.8 + r.ph))) * mul * rayMul;
+          const al = a * (0.030 + 0.048 * (0.5 + 0.5 * Math.sin(t * 0.8 + r.ph)));
           const lg = ctx.createLinearGradient(x, 0, x + r.sk * H, H);
           lg.addColorStop(0, "rgba(" + rr2 + "," + rg2 + "," + rb2 + "," + al.toFixed(3) + ")");
           lg.addColorStop(0.55, "rgba(" + rr2 + "," + rg2 + "," + rb2 + "," + (al * 0.5).toFixed(3) + ")");
@@ -2022,7 +2019,7 @@
           ctx.closePath();
           ctx.fill();
         }
-        const dr = Math.round(255 - 30 * n), dg = Math.round(233 + 5 * n), db = Math.round(183 + 72 * n);
+        const dr = 255, dg = 233, db = 183;
         for (let i = 0; i < s.dust.length; i++) {
           const d = s.dust[i];
           d.y += d.vy * dt;
@@ -2030,22 +2027,27 @@
           if (d.y < -5) { d.y = H + 5; d.x = rnd(0, W); }
           if (d.x > W + 5) d.x = -5;
           const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * d.tw + d.ph));
-          ctx.fillStyle = "rgba(" + dr + "," + dg + "," + db + "," + (a * 0.68 * tw * mul).toFixed(3) + ")";
+          ctx.fillStyle = "rgba(" + dr + "," + dg + "," + db + "," + (a * 0.68 * tw).toFixed(3) + ")";
           ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, TAU); ctx.fill();
         }
       }
     };
 
-    /* ── ② 🌸 벚꽃 — 연분홍 꽃잎이 대각선 바람에 회전하며 흩날린다 ------------------ */
+    /* ── ② 🌸 벚꽃 — 하얀 꽃잎이 바람에 회전하며 배너 전체에 고르게 흩날린다 -------------
+       v1.2.33 사용자: ① "벚꽃이 분홍색은 오바잖아.. 하얀색 부탁해" → 순백~옅은 미백색 3톤
+       ② "효과가 너무 중앙쪽에서 오른쪽 밑으로만 나오는 경향" → 생성·재생성 x 를 배너 폭보다
+          넓게(0.25W 바깥 ~ 1.15W) 잡고 y 는 화면 전체에 뿌린 뒤, 바람(vx)은 아주 완만하게
+          줄이고 좌우 흔들림(sway)을 키워 왼쪽 위·왼쪽 아래·오른쪽 위 어디도 비지 않게 한다. */
+    const BLOOM_TONE = [[255, 255, 255], [255, 253, 249], [250, 251, 253]];
     M.bloom = {
       build: function () {
         const n = Math.round(clamp((W * H) / 3000, 26, 70));
         const petals = [];
         for (let i = 0; i < n; i++) {
           const sz = rnd(2.8, 7);
-          petals.push({ x: rnd(-W * 0.1, W * 1.05), y: rnd(0, H), s: sz, rot: rnd(0, TAU),
-            vrot: rnd(-2.4, 2.4), vx: rnd(14, 42), vy: 12 + sz * 4.2, sway: rnd(4, 14),
-            ph: rnd(0, TAU), sp: rnd(0.5, 1.3), hue: rnd(-12, 10) });
+          petals.push({ x: rnd(-W * 0.25, W * 1.15), y: rnd(-H * 0.08, H * 1.02), s: sz, rot: rnd(0, TAU),
+            vrot: rnd(-2.4, 2.4), vx: rnd(-5, 11), vy: 13 + sz * 3.2, sway: rnd(10, 26),
+            ph: rnd(0, TAU), sp: rnd(0.45, 1.25), tone: Math.floor(rnd(0, 3)) });
         }
         return { petals: petals };
       },
@@ -2056,11 +2058,15 @@
           p.y += p.vy * dt;
           p.x += (p.vx + Math.sin(t * p.sp + p.ph) * p.sway) * dt;
           p.rot += p.vrot * dt;
-          if (p.y > H + 8 || p.x > W + 12) {
-            p.y = -8 - rnd(0, H * 0.18);
-            p.x = rnd(-W * 0.15, W * 0.55);
+          if (p.y > H + 10) {
+            p.y = -8 - rnd(0, H * 0.1);
+            p.x = rnd(-W * 0.25, W * 1.15);
           }
-          const al = a * 0.86;
+          /* 좌우로 흘러넘친 꽃잎은 반대쪽에서 다시 들어와 좌우 어느 쪽도 비지 않는다 */
+          if (p.x > W + 16) p.x = -15;
+          else if (p.x < -17) p.x = W + 15;
+          const tc = BLOOM_TONE[p.tone];
+          const al = a * 0.92;
           ctx.save();
           ctx.translate(p.x, p.y);
           ctx.rotate(p.rot);
@@ -2069,29 +2075,34 @@
           ctx.bezierCurveTo(p.s * 0.95, -p.s * 0.45, p.s * 0.72, p.s * 0.62, 0, p.s);
           ctx.bezierCurveTo(-p.s * 0.72, p.s * 0.62, -p.s * 0.95, -p.s * 0.45, 0, -p.s);
           ctx.closePath();
-          ctx.fillStyle = "rgba(255," + Math.round(176 + p.hue) + ","
-            + Math.round(200 + p.hue) + "," + al.toFixed(3) + ")";
+          ctx.fillStyle = "rgba(" + tc[0] + "," + tc[1] + "," + tc[2] + "," + al.toFixed(3) + ")";
           ctx.fill();
+          /* 하얀 꽃잎이 밝은 노을·건물 위에서도 윤곽을 남기도록 아주 옅은 회청색 테두리 */
+          ctx.strokeStyle = "rgba(146,164,190," + (al * 0.42).toFixed(3) + ")";
+          ctx.lineWidth = 0.7;
+          ctx.stroke();
           ctx.restore();
         }
       }
     };
 
-    /* ── ③ 🌧️ 비 — 사선 빗줄기(원근감 있는 길이·속도) + 아래쪽 미세한 물보라 ---------- */
+    /* ── ③ 🌧️ 비 — 사선 빗줄기(원근감 있는 길이·속도) + 아래쪽 미세한 물보라 ----------
+       v1.2.33 — 빗줄기가 오른쪽으로만 흘러가지 않게 사선 각도를 완만하게(0.20→0.14) 줄이고,
+       생성·재생성 x 를 배너 폭보다 넓게(0.2W 바깥 ~ 1.2W) 잡아 좌우 빈틈 없이 쏟아지게 했다. */
     M.rain = {
       build: function () {
         const n = Math.round(clamp((W * H) / 1500, 55, 170));
         const drops = [];
         for (let i = 0; i < n; i++) {
           const z = rnd(0.15, 1);          /* 0=멀다(짧고 느림) · 1=가깝다(길고 빠름) */
-          drops.push({ x: rnd(-W * 0.1, W * 1.1), y: rnd(0, H), z: z, len: 7 + z * 24,
+          drops.push({ x: rnd(-W * 0.2, W * 1.2), y: rnd(-H * 0.5, H), z: z, len: 7 + z * 24,
             sp: (250 + z * 470) * clamp(H / 600, 0.7, 1.4), ph: rnd(0, TAU) });
         }
         return { drops: drops, splash: [] };
       },
       draw: function (s, a, dt, t) {
         if (a <= 0.002) return;
-        const wind = 0.20;                 /* 사선 */
+        const wind = 0.14;                 /* 사선 — 오른쪽으로만 쏠리지 않게 완만하게 */
         /* 비 오는 날의 차운 기운 — 밝은 노을 사진 위에서도 빗줄기가 읽힌다 */
         const vg = ctx.createLinearGradient(0, 0, 0, H);
         vg.addColorStop(0, "rgba(30,48,78," + (a * 0.24).toFixed(3) + ")");
@@ -2109,7 +2120,7 @@
                 life: 0, max: rnd(0.22, 0.45), z: d.z });
             }
             d.y = -rnd(0, H * 0.5);
-            d.x = rnd(-W * 0.1, W * 1.1);
+            d.x = rnd(-W * 0.2, W * 1.2);
           }
           /* 밝은 노을 위에서는 어두운 결이, 어두운 하늘에서는 밝은 결이 보이게 두 번 그린다 */
           ctx.strokeStyle = "rgba(64,92,132," + (a * (0.10 + 0.22 * d.z)).toFixed(3) + ")";
@@ -2140,16 +2151,18 @@
       }
     };
 
-    /* ── ④ 🍂 단풍 — 주황·붉은 단풍잎이 바람에 회전하며 떨어진다 ---------------------- */
+    /* ── ④ 🍂 단풍 — 주황·붉은 단풍잎이 바람에 회전하며 화면 전체에 고르게 떨어진다 ------
+       v1.2.33 — 벚꽃과 같은 이유로 생성·재생성 x 를 배너 폭보다 넓게 잡고, 바람(vx)은 완만하게
+       줄이고 좌우 흔들림을 키워 오른쪽 아래로만 몰리지 않게 했다. */
     M.autumn = {
       build: function () {
         const n = Math.round(clamp((W * H) / 3200, 22, 62));
         const leaves = [];
         for (let i = 0; i < n; i++) {
           const sz = rnd(3, 8);
-          leaves.push({ x: rnd(-W * 0.1, W * 1.05), y: rnd(-H * 0.2, H), s: sz, rot: rnd(0, TAU),
-            vrot: rnd(-3.2, 3.2), vx: rnd(10, 40), vy: 16 + sz * 4.6, sway: rnd(6, 18),
-            ph: rnd(0, TAU), sp: rnd(0.5, 1.4), warm: rnd(0, 1) });
+          leaves.push({ x: rnd(-W * 0.25, W * 1.15), y: rnd(-H * 0.08, H * 1.02), s: sz, rot: rnd(0, TAU),
+            vrot: rnd(-3.2, 3.2), vx: rnd(-5, 11), vy: 15 + sz * 3.8, sway: rnd(11, 28),
+            ph: rnd(0, TAU), sp: rnd(0.45, 1.3), warm: rnd(0, 1) });
         }
         return { leaves: leaves };
       },
@@ -2160,10 +2173,13 @@
           p.y += p.vy * dt;
           p.x += (p.vx + Math.sin(t * p.sp + p.ph) * p.sway) * dt;
           p.rot += p.vrot * dt;
-          if (p.y > H + 10 || p.x > W + 14) {
-            p.y = -10 - rnd(0, H * 0.2);
-            p.x = rnd(-W * 0.15, W * 0.6);
+          if (p.y > H + 10) {
+            p.y = -10 - rnd(0, H * 0.1);
+            p.x = rnd(-W * 0.25, W * 1.15);
           }
+          /* 좌우로 흘러넘친 잎은 반대쪽에서 다시 들어와 좌우 어느 쪽도 비지 않는다 */
+          if (p.x > W + 16) p.x = -15;
+          else if (p.x < -17) p.x = W + 15;
           const al = a * 0.9;
           /* 단풍잎 — 위로 물결치는 세 갈래 잎 모양 */
           const rr = Math.round(196 + 50 * p.warm), gg = Math.round(84 + 40 * (1 - p.warm));
@@ -2187,15 +2203,17 @@
       }
     };
 
-    /* ── ⑤ ❄️ 눈 — 크기가 다른 눈송이가 좌우로 살랑이며 부드럽게 내린다 ----------------- */
+    /* ── ⑤ ❄️ 눈 — 크기가 다른 눈송이가 좌우로 살랑이며 배너 전체에 고르게 내린다 --------
+       v1.2.33 — 생성·재생성 x 를 배너 폭 밖까지 넓히고 좌우 살랑임을 키워 좌상·우상 어디도
+       비지 않게 했다(사용자: "효과가 너무 중앙쪽에서 오른쪽 밑으로만 나오는 경향"). */
     M.snow = {
       build: function () {
         const n = Math.round(clamp((W * H) / 2400, 40, 120));
         const flakes = [];
         for (let i = 0; i < n; i++) {
           const r = rnd(0.8, 3.4);
-          flakes.push({ x: rnd(0, W), y: rnd(0, H), r: r, vy: 16 + r * 11, sway: rnd(6, 20),
-            ph: rnd(0, TAU), sp: rnd(0.4, 1.1), tw: rnd(0.5, 1.6) });
+          flakes.push({ x: rnd(-W * 0.1, W * 1.1), y: rnd(-H * 0.1, H), r: r, vy: 13 + r * 9,
+            sway: rnd(10, 28), ph: rnd(0, TAU), sp: rnd(0.4, 1.1), tw: rnd(0.5, 1.6) });
         }
         return { flakes: flakes };
       },
@@ -2204,7 +2222,7 @@
         for (let i = 0; i < s.flakes.length; i++) {
           const f = s.flakes[i];
           f.y += f.vy * dt;
-          if (f.y > H + 5) { f.y = -5; f.x = rnd(0, W); }
+          if (f.y > H + 5) { f.y = -5 - rnd(0, H * 0.08); f.x = rnd(-W * 0.1, W * 1.1); }
           const x = f.x + Math.sin(t * f.sp + f.ph) * f.sway;
           const al = a * (0.42 + 0.48 * (0.5 + 0.5 * Math.sin(t * f.tw + f.ph)));
           ctx.fillStyle = "rgba(255,255,255," + al.toFixed(3) + ")";
@@ -2220,23 +2238,90 @@
       }
     };
 
-    /* ── 🌙 야경 전용 — 아래 수풀 반딧불이 + 밤하늘 별똥별 ----------------------------- */
-    function buildNight() {
+    /* ── 🌙 밤 전용 — 은하수 별빛 · 별똥별 · 반딧불이 (낮에는 한 번도 그리지 않는다) ------
+       v1.2.33 사용자: "밤 낮에 맞게끔 나오게 조정해주고, 그 은하수나 별똥별 떨어지는 효과가
+       이쁜거같으니 그것도 밤에 적용되게 해줘" → 밤에는 단풍·벚꽃·햇살 대신
+       ① 별하늘(은하수 띠 + 트윙클 별 + 별똥별 + 반딧불이) ② 밤비 ③ 밤눈 세 가지만 돈다.
+       별·은하수 좌표는 배너 크기가 바뀔 때만 다시 만든다(SKY 캐시). */
+    const SKY = { stars: null, band: null, flies: null, meteor: null, nextMeteor: 0,
+      W: 0, H: 0, cx: 0, cy: 0, ca: 1, sa: 0, half: 0, wide: 0 };
+
+    function buildSky() {
+      if (SKY.stars && SKY.W === W && SKY.H === H) return SKY;
+      SKY.W = W; SKY.H = H;
+      /* ① 하늘의 별 — 위쪽 62% 에 트윙클 */
+      const stars = [];
+      const sn = Math.round(clamp((W * H) / 2600, 30, 90));
+      for (let i = 0; i < sn; i++) {
+        stars.push({ x: rnd(0, W), y: rnd(0, H * 0.62), r: rnd(0.5, 1.5),
+          tw: rnd(0.5, 2.2), ph: rnd(0, TAU) });
+      }
+      /* ② 은하수 — 오른쪽 위 → 왼쪽 아래로 기운 띠에 아주 작은 별을 촘촘히(가운데가 도톰하게) */
+      const ang = -0.52;
+      SKY.cx = W * 0.5; SKY.cy = H * 0.3;
+      SKY.half = W * 0.94; SKY.wide = H * 0.115;
+      SKY.ca = Math.cos(ang); SKY.sa = Math.sin(ang);
+      const band = [];
+      const bn = Math.round(clamp((W * H) / 1200, 70, 200));
+      for (let i = 0; i < bn; i++) {
+        const u = rnd(-1, 1);
+        const v = (rnd(-1, 1) + rnd(-1, 1) + rnd(-1, 1)) / 3 * 2;   /* 가운데가 밝은 종 모양 */
+        band.push({ x: SKY.cx + SKY.ca * u * SKY.half - SKY.sa * v * SKY.wide,
+          y: SKY.cy + SKY.sa * u * SKY.half + SKY.ca * v * SKY.wide,
+          r: rnd(0.35, 1.2), tw: rnd(0.4, 1.8), ph: rnd(0, TAU) });
+      }
+      /* ③ 아래 수풀의 반딧불이 */
       const flies = [];
-      const n = Math.round(clamp((W * H) / 4200, 8, 26));
-      for (let i = 0; i < n; i++) {
-        flies.push({ x: rnd(0, W), y: rnd(H * 0.62, H * 0.98), r: rnd(1, 2.2),
+      const fn = Math.round(clamp((W * H) / 4200, 8, 26));
+      for (let i = 0; i < fn; i++) {
+        flies.push({ x: rnd(0, W), y: rnd(H * 0.8, H * 0.99), r: rnd(1, 2.2),
           ax: rnd(8, 26), ay: rnd(5, 16), ph: rnd(0, TAU), sp: rnd(0.18, 0.5), bl: rnd(0.5, 1.3) });
       }
-      return { flies: flies, meteor: null, nextMeteor: rnd(2.5, 6) };
+      SKY.stars = stars; SKY.band = band; SKY.flies = flies;
+      SKY.meteor = null; SKY.nextMeteor = rnd(1, 2.6);   /* 켜자마자 한 번은 곧 지나간다 */
+      return SKY;
     }
 
-    function drawNight(dt, t) {
-      if (nightAmt <= 0.01) return;
-      if (!night) night = buildNight();
-      const a = nightAmt;
-      for (let i = 0; i < night.flies.length; i++) {
-        const f = night.flies[i];
+    /* 은하수 띠의 옅은 빛무리 — 띠를 따라 부드러운 원 5개(천천히 숨쉬듯) */
+    function drawGalaxyMist(a, t) {
+      const breathe = 0.85 + 0.15 * Math.sin(t * 0.25);
+      for (let i = -2; i <= 2; i++) {
+        const u = i * 0.38 * SKY.half;
+        const bx = SKY.cx + SKY.ca * u, by = SKY.cy + SKY.sa * u;
+        const r = SKY.wide * 2.6;
+        const g = ctx.createRadialGradient(bx, by, 0, bx, by, r);
+        g.addColorStop(0, "rgba(188,208,255," + (a * 0.10 * breathe).toFixed(3) + ")");
+        g.addColorStop(0.55, "rgba(170,190,255," + (a * 0.045 * breathe).toFixed(3) + ")");
+        g.addColorStop(1, "rgba(150,175,255,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(bx, by, r, 0, TAU); ctx.fill();
+      }
+    }
+
+    /* 별 목록 — 작은 별은 점, 큰 별은 부드러운 번짐까지. 모두 제각기 깜빡인다 */
+    function drawStars(list, a, t) {
+      if (!list || a <= 0.004) return;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        const twinkle = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * s.tw + s.ph));
+        const al = a * twinkle;
+        ctx.fillStyle = "rgba(236,242,255," + (al * 0.92).toFixed(3) + ")";
+        ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, TAU); ctx.fill();
+        if (s.r > 1.15) {
+          const g = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, s.r * 4);
+          g.addColorStop(0, "rgba(226,238,255," + (al * 0.5).toFixed(3) + ")");
+          g.addColorStop(1, "rgba(200,220,255,0)");
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.arc(s.x, s.y, s.r * 4, 0, TAU); ctx.fill();
+        }
+      }
+    }
+
+    /* 아래 수풀 반딧불이 — 초록빛으로 천천히 배회하며 깜빡인다 */
+    function drawFlies(a, dt, t) {
+      if (!SKY.flies || a <= 0.01) return;
+      for (let i = 0; i < SKY.flies.length; i++) {
+        const f = SKY.flies[i];
         f.ph += f.sp * dt;
         const x = f.x + Math.sin(f.ph) * f.ax;
         const y = f.y + Math.cos(f.ph * 0.8) * f.ay;
@@ -2251,55 +2336,248 @@
         ctx.fillStyle = "rgba(246,255,214," + (al * 0.95).toFixed(3) + ")";
         ctx.beginPath(); ctx.arc(x, y, f.r * 0.7, 0, TAU); ctx.fill();
       }
-      if (!night.meteor) {
-        night.nextMeteor -= dt;
-        if (night.nextMeteor <= 0) {
-          night.meteor = { x: rnd(-0.05, 0.62) * W, y: rnd(0.02, 0.12) * H,
-            vx: rnd(190, 330), vy: rnd(95, 160), len: rnd(70, 140), life: 0, max: rnd(0.75, 1.15) };
+    }
+
+    /* 별똥별 — 3.5~7.5초마다 밤하늘 위쪽을 시원하게 가로지른다(머리 밝고 꼬리는 길게) */
+    function drawMeteor(a, dt) {
+      if (!SKY.stars) return;
+      if (!SKY.meteor) {
+        SKY.nextMeteor -= dt;
+        if (SKY.nextMeteor <= 0) {
+          SKY.meteor = { x: rnd(-0.05, 0.6) * W, y: rnd(0.02, 0.1) * H,
+            vx: rnd(220, 380), vy: rnd(105, 175), len: rnd(95, 185), life: 0, max: rnd(0.8, 1.2) };
         }
         return;
       }
-      const m = night.meteor;
+      const m = SKY.meteor;
       m.life += dt;
       m.x += m.vx * dt;
       m.y += m.vy * dt;
       const k = m.life / m.max;
-      if (k >= 1 || m.y > H * 0.3) {
-        night.meteor = null;
-        night.nextMeteor = rnd(4.5, 11);
+      if (k >= 1 || m.y > H * 0.32) {
+        SKY.meteor = null;
+        SKY.nextMeteor = rnd(3.5, 7.5);
         return;
       }
-      const al = a * Math.sin(Math.PI * Math.min(1, k)) * 0.9;
+      const al = a * Math.sin(Math.PI * Math.min(1, k)) * 0.95;
       const vlen = Math.sqrt(m.vx * m.vx + m.vy * m.vy) || 1;
       const tx = m.x - (m.vx / vlen) * m.len, ty = m.y - (m.vy / vlen) * m.len;
       const lg = ctx.createLinearGradient(m.x, m.y, tx, ty);
       lg.addColorStop(0, "rgba(255,255,255," + al.toFixed(3) + ")");
-      lg.addColorStop(0.35, "rgba(206,232,255," + (al * 0.5).toFixed(3) + ")");
+      lg.addColorStop(0.3, "rgba(214,234,255," + (al * 0.6).toFixed(3) + ")");
       lg.addColorStop(1, "rgba(180,214,255,0)");
       ctx.strokeStyle = lg;
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.9;
       ctx.lineCap = "round";
       ctx.beginPath();
       ctx.moveTo(m.x, m.y);
       ctx.lineTo(tx, ty);
       ctx.stroke();
-      const g = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, 5);
+      let g = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, 7);
       g.addColorStop(0, "rgba(255,255,255," + al.toFixed(3) + ")");
-      g.addColorStop(1, "rgba(255,255,255,0)");
+      g.addColorStop(0.4, "rgba(206,232,255," + (al * 0.45).toFixed(3) + ")");
+      g.addColorStop(1, "rgba(180,214,255,0)");
       ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(m.x, m.y, 5, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(m.x, m.y, 7, 0, TAU); ctx.fill();
+      /* 꼬리 끝의 잔불 */
+      g = ctx.createRadialGradient(tx, ty, 0, tx, ty, 4);
+      g.addColorStop(0, "rgba(220,236,255," + (al * 0.35).toFixed(3) + ")");
+      g.addColorStop(1, "rgba(180,214,255,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(tx, ty, 4, 0, TAU); ctx.fill();
     }
 
-    /* ── 지금 날씨 알약(구석) — 바뀔 때 0.9초로 은은하게 갈아 끼운다 -------------------- */
-    function setTag(label) {
-      if (!tag) return;
-      tag.classList.remove("on");
-      clearTimeout(tagTimer);
-      tagTimer = setTimeout(function () {
-        tag.textContent = label;
-        tag.classList.add("on");
-      }, 340);
+    /* ── 🏢 밤 사옥 창문 불빛 — 몇 초마다 2~4칸이 번갈아 꺼졌다 켜진다 ------------------
+       v1.2.33 사용자: "저 사무실 불빛에 어디는 꺼지고 어디는 껴지고 랜덤으로 돌리면 오히려
+       생동감 있어보이지 않을까?" → 밤 모드에서만, 유리창 칸 몇 개가 어두운 밤 유리색으로
+       부드럽게 덮였다가 다시 켜진다. 기둥·외벽 콘크리트는 칸 안쪽 6% 를 비워 건드리지 않는다.
+       좌표는 night 사진(941x1672)에서 읽은 유리창 줄의 네 모서리 비율 —
+       background:center bottom/cover 로 그려지는 위치에 그대로 맞춰 변환한다. */
+    const WIN = {
+      img: { w: 941, h: 1672, src: "assets/left-banner-night.jpg?v=n1" },
+      /* 유리창 줄의 네 모서리(사진 비율 좌표) — 줄마다 칸 수만큼 나눠 한 칸씩 끈다 */
+      rows: [
+        /* 왼쪽 타워 3줄 x 3칸 — 줄마다 건물 폭이 조금씩 달라 모서리를 따로 잡았다 */
+        { cols: 3, tl: [0.2635, 0.7183], tr: [0.5760, 0.7278], br: [0.5760, 0.7482], bl: [0.2635, 0.7291] },
+        { cols: 3, tl: [0.2604, 0.7608], tr: [0.5824, 0.7733], br: [0.5824, 0.8026], bl: [0.2604, 0.7907] },
+        { cols: 3, tl: [0.2550, 0.8331], tr: [0.5909, 0.8349], br: [0.5909, 0.8636], bl: [0.2550, 0.8553] },
+        /* 오른쪽 윙 3줄 x 3칸 */
+        { cols: 3, tl: [0.6217, 0.7117], tr: [0.8448, 0.7093], br: [0.8448, 0.7398], bl: [0.6217, 0.7398] },
+        { cols: 3, tl: [0.6291, 0.7476], tr: [0.8629, 0.7464], br: [0.8629, 0.7865], bl: [0.6291, 0.7877] },
+        { cols: 3, tl: [0.6376, 0.7955], tr: [0.8799, 0.7942], br: [0.8799, 0.8194], bl: [0.6376, 0.8176] }
+      ],
+      cells: [],        /* [{ r, c, a, target }] */
+      offs: [],         /* 지금 꺼져 있는 칸의 index */
+      next: 0,          /* 다음 전환까지 남은 시간(초) */
+      ready: false,
+      el: null,         /* 밤 사진 원본 */
+      dark: null        /* 창문을 어둡게 만든 사본 — 이걸 칸 모양으로 잘라 덮는다 */
+    };
+
+    function winBuild() {
+      if (WIN.ready) return;
+      for (let r = 0; r < WIN.rows.length; r++) {
+        for (let c = 0; c < WIN.rows[r].cols; c++) WIN.cells.push({ r: r, c: c, a: 0, target: 0 });
+      }
+      WIN.next = rnd(0.8, 2.2);
+      WIN.ready = true;
     }
+
+    /* 같은 사진을 한 장 더 받아 '어두운 사본'을 만든다 — 칸 모양으로 잘라 덮으면
+       유리창 모양 그대로 불만 꺼지고 기둥·외벽은 원래 어두워 눈에 띄지 않는다. */
+    function winPrepare() {
+      if (WIN.dark || !WIN.el || !WIN.el.naturalWidth) return;
+      const c = document.createElement("canvas");
+      c.width = WIN.el.naturalWidth;
+      c.height = WIN.el.naturalHeight;
+      const g2 = c.getContext ? c.getContext("2d") : null;
+      if (!g2) return;
+      g2.drawImage(WIN.el, 0, 0);
+      g2.globalCompositeOperation = "source-atop";
+      g2.fillStyle = "rgba(6,11,24,0.92)";
+      g2.fillRect(0, 0, c.width, c.height);
+      WIN.dark = c;
+    }
+
+    if (typeof Image === "function") {
+      WIN.el = new Image();
+      WIN.el.onload = function () { winPrepare(); };
+      WIN.el.src = WIN.img.src;
+    }
+
+    function winReset() {
+      for (let i = 0; i < WIN.cells.length; i++) { WIN.cells[i].a = 0; WIN.cells[i].target = 0; }
+      WIN.offs.length = 0;
+      WIN.next = rnd(0.6, 1.8);
+    }
+
+    /* 칸 하나의 네 모서리를 캔버스 좌표로 — cover 배치(가운데·아래 맞춤)에 맞춘다 */
+    function winQuad(row, c) {
+      const sc = Math.max(W / WIN.img.w, H / WIN.img.h);
+      const ox = (W - WIN.img.w * sc) / 2, oy = H - WIN.img.h * sc;
+      const L = function (a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; };
+      const u0 = c / row.cols, u1 = (c + 1) / row.cols;
+      const t0 = L(row.tl, row.tr, u0), t1 = L(row.tl, row.tr, u1);
+      const b0 = L(row.bl, row.br, u0), b1 = L(row.bl, row.br, u1);
+      /* 칸 테두리를 4% 넓혀 창틀 끝까지 덮는다(어두운 곳은 어둡게 덮여도 티가 안 난다) */
+      const mx = (t0[0] + t1[0] + b0[0] + b1[0]) / 4, my = (t0[1] + t1[1] + b0[1] + b1[1]) / 4;
+      const K = 1.04;
+      return [t0, t1, b1, b0].map(function (p) {
+        return [ox + (mx + (p[0] - mx) * K) * WIN.img.w * sc, oy + (my + (p[1] - my) * K) * WIN.img.h * sc];
+      });
+    }
+
+    /* 전환 예약 — 한 번에 2~4칸이 꺼져 있고, 몇 초마다 한 칸이 켜지고 다른 칸이 꺼진다 */
+    function stepWindows(dt) {
+      winBuild();
+      for (let i = 0; i < WIN.cells.length; i++) {
+        const cell = WIN.cells[i];
+        const k = dt / 0.9;                      /* 0.9초에 걸쳐 서서히 */
+        cell.a += clamp(cell.target - cell.a, -k, k);
+      }
+      WIN.next -= dt;
+      if (WIN.next > 0) return;
+      WIN.next = rnd(2.4, 4.6);
+      /* 꺼진 칸이 2칸을 넘으면 가장 오래된 칸부터 다시 켠다(은은하게 번갈아) */
+      if (WIN.offs.length >= 2) {
+        const old = WIN.offs.shift();
+        if (old !== undefined) WIN.cells[old].target = 0;
+      }
+      /* 켜진 칸 중 하나를 꺼지게 — 4칸을 넘지 않게 */
+      const on = [];
+      for (let i = 0; i < WIN.cells.length; i++) if (!WIN.cells[i].target) on.push(i);
+      if (on.length && WIN.offs.length < 5) {
+        const pick = on[Math.floor(rnd(0, on.length))];
+        WIN.cells[pick].target = 1;
+        WIN.offs.push(pick);
+      }
+    }
+
+    /* 꺼진 칸만 어두운 사본으로 덮는다 — 유리창 모양 그대로 불이 꺼진다 */
+    function drawWindows(amt) {
+      if (amt <= 0.004) return;
+      winBuild();
+      winPrepare();
+      const sc = Math.max(W / WIN.img.w, H / WIN.img.h);
+      const ox = (W - WIN.img.w * sc) / 2, oy = H - WIN.img.h * sc;
+      /* 한 칸을 두 번에 나눠 덮어 가장자리를 부드럽게 — 가운데는 짙게, 테두리는 옅게 */
+      const PASS = [[1, 0.55], [0.74, 0.45]];
+      for (let i = 0; i < WIN.cells.length; i++) {
+        const cell = WIN.cells[i];
+        if (cell.a <= 0.01) continue;
+        const q = winQuad(WIN.rows[cell.r], cell.c);
+        for (let k = 0; k < PASS.length; k++) {
+          const f = PASS[k][0], al = amt * cell.a * PASS[k][1];
+          const cx = (q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4;
+          const cy = (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4;
+          ctx.save();
+          ctx.beginPath();
+          for (let n = 0; n < 4; n++) {
+            const px = cx + (q[n][0] - cx) * f, py = cy + (q[n][1] - cy) * f;
+            if (n === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.clip();
+          ctx.globalAlpha = al;
+          if (WIN.dark) {
+            ctx.drawImage(WIN.dark, 0, 0, WIN.img.w, WIN.img.h,
+              ox, oy, WIN.img.w * sc, WIN.img.h * sc);
+          } else {   /* 사본을 아직 못 만들었으면 단색으로라도 */
+            ctx.fillStyle = "rgba(10,18,36,0.78)";
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+          ctx.restore();
+        }
+      }
+    }
+
+    /* ── 밤 모드 ① 🌌 별하늘 — 은하수 + 트윙클 별 + 별똥별 + 반딧불이 -------------- */
+    M.sky = {
+      build: function () { buildSky(); return {}; },
+      draw: function (s, a, dt, t) {
+        if (a <= 0.002) return;
+        buildSky();
+        drawWindows(a);
+        drawGalaxyMist(a, t);
+        drawStars(SKY.band, a * 0.95, t);
+        drawStars(SKY.stars, a, t);
+        drawMeteor(a, dt);
+        drawFlies(a * 0.9, dt, t);
+      }
+    };
+
+    /* ── 밤 모드 ② 🌧️ 밤비 — 비 + 어두운 밤하늘에 은은한 기운, 별빛·반딧불이는 살짝 ------ */
+    M.nrain = {
+      build: function () { buildSky(); return { rain: M.rain.build() }; },
+      draw: function (s, a, dt, t) {
+        if (a <= 0.002) return;
+        buildSky();
+        drawWindows(a);
+        const vg = ctx.createLinearGradient(0, 0, 0, H);
+        vg.addColorStop(0, "rgba(8,16,34," + (a * 0.22).toFixed(3) + ")");
+        vg.addColorStop(1, "rgba(10,18,36,0)");
+        ctx.fillStyle = vg;
+        ctx.fillRect(0, 0, W, H);
+        drawStars(SKY.stars, a * 0.4, t);
+        drawFlies(a * 0.3, dt, t);
+        M.rain.draw(s.rain, a, dt, t);
+      }
+    };
+
+    /* ── 밤 모드 ③ ❄️ 밤눈 — 눈 + 밤하늘 별빛·반딧불이 살짝, 이따금 별똥별 ------------- */
+    M.nsnow = {
+      build: function () { buildSky(); return { snow: M.snow.build() }; },
+      draw: function (s, a, dt, t) {
+        if (a <= 0.002) return;
+        buildSky();
+        drawWindows(a);
+        drawStars(SKY.stars, a * 0.85, t);
+        drawFlies(a * 0.5, dt, t);
+        drawMeteor(a * 0.7, dt);
+        M.snow.draw(s.snow, a, dt, t);
+      }
+    };
 
     /* ── 화면 크기·DPR 반영 (DPR 은 최대 2 — 회사 PC 고해상도에서도 가볍고 선명) ---------- */
     function resize() {
@@ -2313,7 +2591,7 @@
       cv.height = Math.round(h * DPR);
       ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
       for (const k in parts) delete parts[k];   /* 새 크기로 입자를 다시 만든다 */
-      night = null;
+      SKY.stars = null;                          /* 별·은하수도 새 크기로 다시 만든다 */
       return true;
     }
 
@@ -2324,6 +2602,11 @@
       return true;
     }
 
+    function hasKey(list, key) {
+      for (let i = 0; i < list.length; i++) if (list[i].key === key) return true;
+      return false;
+    }
+
     function tick(now) {
       raf = 0;
       let dt = (now - last) / 1000;
@@ -2331,29 +2614,43 @@
       if (dt > 0.05) dt = 0.05;      /* 탭 복귀 등으로 크게 벌어져도 입자가 순간이동하지 않게 */
       last = now;
       clock += dt;
+      const isNight = !!(box.classList && box.classList.contains("is-night"));
+      const want = isNight ? MODES_NIGHT : MODES_DAY;
+      if (want !== setModes) {
+        setModes = want;
+        /* 낮 ↔ 밤이 바뀌었다 — 지금 모드가 이 시간대에 없으면 그 시간대의 첫 모드로 크로스페이드.
+           밤이 되면 단풍·벚꽃·햇살은 그리지 않고 별하늘(은하수·별똥별·반딧불이)로 넘어간다. */
+        if (WIN.ready) winReset();     /* 밤이 될 때 창문 불빛은 새로 켜진 상태에서 시작 */
+        if (!hasKey(setModes, cur)) {
+          prev = cur;
+          curIdx = 0;
+          cur = setModes[0].key;
+          switchedAt = now;
+        } else {
+          curIdx = 0;
+          for (let i = 0; i < setModes.length; i++) if (setModes[i].key === cur) { curIdx = i; break; }
+        }
+      }
       if (now - switchedAt >= HOLD_MS) {
         prev = cur;
-        cur = (cur + 1) % MODES.length;
+        curIdx = (curIdx + 1) % setModes.length;
+        cur = setModes[curIdx].key;
         switchedAt = now;
-        setTag(MODES[cur].label);
       }
       const fade = clamp((now - switchedAt) / FADE_MS, 0, 1);
-      const mk = MODES[cur].key;
+      if (isNight) stepWindows(dt);     /* 밤 사무실 창문 불빛 — 몇 초마다 한 칸씩 꺼졌다 켜진다 */
+      const mk = cur;
       if (!parts[mk]) parts[mk] = M[mk].build();
-      const isNight = !!(box.classList && box.classList.contains("is-night"));
-      nightAmt = clamp(nightAmt + (isNight ? dt : -dt) / NIGHT_FADE, 0, 1);
       ctx.clearRect(0, 0, W, H);
-      if (prev >= 0) {
+      if (prev) {
         if (fade < 1) {
-          const pk = MODES[prev].key;
-          if (!parts[pk]) parts[pk] = M[pk].build();
-          M[pk].draw(parts[pk], 1 - fade, dt, clock);
+          if (!parts[prev]) parts[prev] = M[prev].build();
+          M[prev].draw(parts[prev], 1 - fade, dt, clock);
         } else {
-          prev = -1;
+          prev = "";
         }
       }
       M[mk].draw(parts[mk], fade, dt, clock);
-      drawNight(dt, clock);
       if (canRun()) raf = requestAnimationFrame(tick);
     }
 
@@ -2388,7 +2685,6 @@
       try { new window.ResizeObserver(onResize).observe(box); } catch (e) { /* 구형 브라우저 — resize 이벤트로 충분 */ }
     }
 
-    if (tag) { tag.textContent = MODES[0].label; tag.classList.add("on"); }
     start();
   })();
   (function paintVer() {

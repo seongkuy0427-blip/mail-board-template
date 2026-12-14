@@ -1,7 +1,7 @@
 {
   "app": "CHUNIL Smart Mail Portal",
-  "version": "1.2.32",
-  "generatedAt": "2026-12-14 12:53:45 (KST)",
+  "version": "1.2.33",
+  "generatedAt": "2026-12-14 13:28:26 (KST)",
   "note": "자동 업데이트 기준표 — 서버는 이 파일의 sha256 과 내 파일을 비교해 달라진 것만 내려받습니다. 손으로 고치지 말고 make_manifest.py 로 다시 만드세요.",
   "updateFiles": [
     "index.html",
@@ -12,20 +12,20 @@
   ],
   "files": {
     "server.py": {
-      "sha256": "c68918da8bd5238d56ad4d363e516eb5567601b13a8db8b567560f1d169e4c7c",
+      "sha256": "9cfe27e5d36f5d84d94e2cba9e58cbd6b11178835784e4ed9a3c3f1f12b1e4c8",
       "size": 147881
     },
     "index.html": {
-      "sha256": "427942386594cdde5074cd3a368335a73ca37724cdd4c247bb71df9fb1948db1",
-      "size": 562653
+      "sha256": "acdb396fbeb1b8b128acdb23c964f573672aad0a237a45797a634f720bf90a5b",
+      "size": 578094
     },
     "board_config.json": {
       "sha256": "2f618b95c11c8eb7f995f823f32ea179daaf8113cece232b8745029f0819e2e4",
       "size": 643
     },
     "README.md": {
-      "sha256": "de3003ac56edf88c4a44c1eea6e371a80435adce3f0a975cc57d21d5678371f8",
-      "size": 52089
+      "sha256": "04fa166e48e6c70ef9a461fda2d7a5f7e2ae49d10f2ff53d5a7b02b5c09867f8",
+      "size": 55071
     },
     "팀원안내.txt": {
       "sha256": "8bd1c99d662772363924788013e3675d1bb18a01f25a666d4764cef951fdb6e5",
