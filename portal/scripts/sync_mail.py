@@ -110,7 +110,8 @@ P3_TITLE_REASON = P3_LABEL + " · 출하/납입 리스트"
 
 # ── 내 분류 규칙(커스텀) — 화면(⚙️ mb_rules_v1 · 포털 /api/state rules)과 같은 저장소 (v1.2.12)
 #    포털은 state.json 의 rules 를, GitHub Actions 는 board_config.json 의 rules 를 넘겨준다.
-#    적용 순서도 화면과 같다: ① 발신자 규칙 → ② 제목 키워드 규칙 → ③ 기본 분류.
+#    적용 순서도 화면과 같다(v1.2.31): ① 제목 키워드 규칙 → ② 발신자 규칙 → ③ 기본 분류.
+#    내가 직접 건 규칙은 수신(To)·이름 지목 여부와 관계없이 고른 등급을 그대로 쓴다.
 CUSTOM_RULES: dict = {"senders": [], "keywords": []}
 _CR_EMAIL: dict = {}
 _CR_NAME: dict = {}
@@ -175,9 +176,16 @@ def set_custom_rules(rules) -> None:
 def custom_rule_for(item: dict, protected: bool = False):
     """이 메일에 걸리는 내 규칙 → (priority, 설명) 또는 None.
 
-    화면(index.html ruleForItem)과 같은 순서: 발신자 규칙을 먼저 보고, 없으면 제목 키워드.
-    ⚪ 기록 보관(3) 규칙은 보호 메일(수신 To·이름 지목)에는 걸지 않는다(예외 안전장치).
+    화면(index.html ruleForItem)과 같은 순서(v1.2.31): 제목 키워드 규칙을 먼저 보고,
+    걸리지 않았을 때만 발신자 규칙을 본다.
+    내가 직접 건 규칙은 수신(To)·지목 여부(protected)와 관계없이 그대로 적용한다 —
+    protected 는 예전 호출부 호환용으로만 남겨 둔다(판정에 쓰지 않는다).
     """
+    if _CR_KW:
+        title = (item.get("title") or "").lower()
+        for text, prio, raw in _CR_KW:
+            if text in title:
+                return prio, f"내 규칙(키워드 '{raw}')"
     email = (item.get("senderEmail") or "").strip().lower()
     sender = item.get("senderName") or item.get("sender") or ""
     rule = _CR_EMAIL.get(email) if email else None
@@ -185,18 +193,9 @@ def custom_rule_for(item: dict, protected: bool = False):
         rule = _CR_NAME.get(_rule_name(sender))
     if rule is not None:
         if rule.get("toOnly") and item.get("recipientRole") != "To":
-            rule = None
-        elif not (protected and rule["priority"] == 3):
-            who = rule.get("name") or rule.get("email") or rule.get("key")
-            return rule["priority"], f"내 규칙(발신자 '{who}')"
-    if _CR_KW:
-        title = (item.get("title") or "").lower()
-        for text, prio, raw in _CR_KW:
-            if text not in title:
-                continue
-            if protected and prio == 3:
-                continue
-            return prio, f"내 규칙(키워드 '{raw}')"
+            return None
+        who = rule.get("name") or rule.get("email") or rule.get("key")
+        return rule["priority"], f"내 규칙(발신자 '{who}')"
     return None
 P3_CATEGORIES = {"재고/실사", "현황/보고", "출하/보급"}
 P3_CATEGORY_REASON = P3_LABEL + " · 현장 일상 공유"
@@ -3679,8 +3678,9 @@ def classify(item: dict) -> None:
     bulk_list = any(k in title for k in P3_TITLE_KEYWORDS)
     category = item.get("category") or ""
 
-    # 보호 대상 — 내가 수신(To)이거나 제목·본문에 내 이름이 지목됨. ‘기록 보관’ 규칙이 걸려도
-    # 이 메일은 흐름 참고 아래로 내려가지 않는다(화면 isProtectedItem 과 같은 기준).
+    # 보호 대상 — 내가 수신(To)이거나 제목·본문에 내 이름이 지목됨. 내 규칙이 없을 때의
+    # 기본 분류에서만 쓰인다(화면 isProtectedItem 과 같은 기준). v1.2.31 — 내가 직접 건 규칙에는
+    # 이 보호를 걸지 않고 고른 등급을 그대로 적용한다(custom_rule_for 참고).
     protected = bool(to_me or item["mentionedUser"])
     labels = {1: P1_LABEL, 2: P2_LABEL, 3: P3_LABEL}
     custom = custom_rule_for(item, protected)
