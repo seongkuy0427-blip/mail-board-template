@@ -98,6 +98,10 @@
     68%  {transform:skewX(.8deg) translateX(1px)}
     86%  {transform:skewX(-.3deg) translateX(0)}
     100% {transform:skewX(0deg) translateX(0)}}
+  /* 마스크를 못 쓰는 예전 브라우저에서는 복제 레이어를 아예 감춘다 — 마스크가 없으면 건물까지 흔들릴 수 있다 */
+  @supports not ((mask-image:linear-gradient(to top,#000,transparent)) or (-webkit-mask-image:linear-gradient(to top,#000,transparent))){
+    .left-banner .lb-sway{display:none}
+  }
 
   /* 🌦️ v1.2.32 — 사옥 배너 위 날씨·계절 애니메이션 (맑음 → 벚꽃 → 비 → 단풍 → 눈, 12초마다 순환)
      사진 레이어(.lb-day·.lb-night) 위, 글씨(.lb-txt·.lb-foot) 아래에 캔버스 한 장만 얹는다.
