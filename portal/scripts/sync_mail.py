@@ -1256,7 +1256,9 @@ def parse_list(html: str, box: str = "inbox") -> list[dict]:
         nums = [_clean(td.get_text(" ", strip=True)) for td in tr.select("td.nm_number")]
         received = _norm_date(nums[0]) if nums else ""
         size = nums[1].replace(" ", "") if len(nums) > 1 else ""
-        unread = bool(tr.select_one("span.unread-mail"))
+        unread = (bool(tr.select_one("span.unread-mail"))
+                  # v1.2.34 (#12820) — 아이콘형(bi-envelope-fill) 목록에서도 '안 읽음'을 놓치지 않는다
+                  or bool(tr.select_one("td.mail-list-status i.bi-envelope-fill")))
         attach = bool(tr.select_one("span.glyphicon-paperclip")) or bool(tr.select_one("span.bi-paperclip"))
         important = bool(tr.select_one("img.mail-importance.high")) or "중요도 높음" in str(tr)
         # 목록만 봐도 본문 미리보기가 들어 있다(편지읽기 페이지를 열지 않아도 되므로 읽음 처리가 없다)
@@ -5163,7 +5165,26 @@ def retry_ai_pending(gem, nm, items: list[dict] | None, contacts: dict | None,
     return done
 
 
-def sync(args: argparse.Namespace) -> dict:
+def restore_nm_unread(nm, *, label: str = "") -> int:
+    """`nm.restore_unread()` 를 감싸 한 번 되돌리고 건수를 돌려준다 — 실패해도 예외를 올리지 않는다.
+
+    v1.2.34 (#12820) — main() 처럼 sync() 바깥에서도 '안 읽음' 복원을 마지막에 보장하려고 뺐다.
+    """
+    if nm is None:
+        return 0
+    try:
+        return int(nm.restore_unread() or 0)
+    except Exception as e:  # noqa: BLE001 - 되돌리기 실패가 실행 결과를 막지 않는다
+        print(f"  ! 원문 '안 읽음' 복원 실패{f'({label})' if label else ''}: {type(e).__name__}",
+              file=sys.stderr)
+        return 0
+
+
+def sync(args: argparse.Namespace, state: dict | None = None) -> dict:
+    """
+    state: 호출자(main)가 준 dict — 로그인한 Nmail 을 `state["nm"]` 에 담아 둔다.
+           main() 의 finally 가 수집이 예외로 끝나도 '안 읽음'을 한 번 더 되돌릴 수 있게 한다(v1.2.34).
+    """
     pin = os.environ.get("MAILBOARD_PIN", "").strip()
     if not pin:
         raise SystemExit("MAILBOARD_PIN 환경변수가 필요합니다.")
@@ -5181,76 +5202,8 @@ def sync(args: argparse.Namespace) -> dict:
     nm = Nmail(args.chunil_id, args.chunil_pw, ip_check=args.ip_check, debug_dir=args.dump_dir)
     nm.login()
 
-    # 사내 주소록(조직도 + 개인주소록) — 비어 있거나 --refresh-contacts 면 새로 받아 둔다.
-    #  실패해도 메일 동기화는 그대로 진행한다(발신자 이름·부서 보완만 못 할 뿐).
-    contacts_added = 0
-    if getattr(args, "refresh_contacts", False) or not data.get("contacts"):
-        try:
-            fetched = nm.fetch_contacts(report=report)
-        except Exception as e:  # noqa: BLE001 - 주소록 실패가 동기화를 막지 않는다
-            fetched = []
-            report["warnings"].append(f"사내 주소록 수집 실패: {type(e).__name__}: {str(e)[:200]}")
-        if fetched:
-            data["contacts"] = fetched
-            contacts_added = len(fetched)
-    contacts = load_contacts(data)
-
-    # 로그인 사용자를 먼저 읽고 분류 규칙을 세운다(이름·메일·부서·VIP).
-    owner = detect_owner(nm, args.chunil_id, contacts=data.get("contacts"), data=data)
-    configure(owner, load_board_config(getattr(args, "board_config", None)))
-    data["owner"] = dict(OWNER)
-    data["account"] = OWNER.get("email") or data.get("account") or ""
-    report["owner"] = {k: OWNER.get(k) for k in ("name", "title", "dept", "email")}
-    report["vips"] = [v[0] + " " + str(v[2]) for v in VIPS]
-    # 조직도 직위 칸이 비어 있으면 지난 기록에서 직급을 추론해 채운다(신규 메일이 없어도)
-    inferred = ensure_owner_title(data)
-    if inferred:
-        report["owner"]["title"] = inferred
-
-    if is_new:
-        # 첫 실행: 최근 N일 메일로 보드를 새로 채운다(기존 기록을 지울 일이 없다).
-        report["mode"] = "init"
-        report["seed_days"] = seed_days
-        inbox = nm.seed_mailbox("inbox", days=seed_days, limit=seed_max)
-        sent = nm.seed_mailbox("sent", days=seed_days, limit=max(5, seed_max // 3))
-        data["source"] = f"mail.chunil.co.kr 받은편지함 (최근 {seed_days}일 · 이전 기록은 검색)"
-        data["rangeFrom"] = (now - dt.timedelta(days=seed_days)).strftime("%Y-%m-%d")
-    else:
-        inbox = [m for m in nm.list_mailbox("inbox", pages=args.max_pages, stop_below=base) if m["mf_no"] > base]
-        sent = [m for m in nm.list_mailbox("sent", pages=args.max_pages, stop_below=base) if m["mf_no"] > base]
-        inbox = inbox[: args.max_new]
-        sent = sent[: args.max_new]
-    report["new_inbox"] = [{"mf_no": m["mf_no"], "subject": m["subject"], "receivedAt": m["receivedAt"]} for m in inbox]
-    report["new_sent"] = [{"mf_no": m["mf_no"], "subject": m["subject"], "receivedAt": m["receivedAt"]} for m in sent]
-
-    drafts_refreshed = refresh_reply_drafts(items)   # 옛 답장 초안 정리 (v1.2.8)
-    # v1.2.14 — 새 메일이 없어도, 수신(To)인데 🟡로 남은 항목은 규칙만 다시 적용해 바로잡는다
-    to_repaired = repair_to_priority(items)
-    if to_repaired:
-        report["toRepaired"] = to_repaired
-    # v1.2.18 — 새 메일이 없어도 ① 쌓인 히스토리 중복 ② 웹메일 메뉴가 첨부로 붙은 기록을 정리한다
-    # v1.2.21 — 예전 수집분도 본문 인용 스레드를 히스토리에 채운다(새 메일이 없어도 1회)
-    hist_enriched = enrich_threads_from_body(items)
-    hist_merged = dedup_all_threads(items) + hist_enriched
-    att_cleaned = clean_attachments(items)
-    if hist_enriched:
-        report["historyEnriched"] = hist_enriched
-    if hist_merged:
-        report["historyMerged"] = hist_merged
-    if att_cleaned:
-        report["attachmentsCleaned"] = att_cleaned
-    gem = Gemini(args.gemini_key, args.gemini_model) if args.gemini_key else None
-    thread_cache = data.setdefault("thread_cache", {})
-    # v1.2.25 (#9968) — 429·네트워크로 AI 분석이 빠진 메일(aiPending)은 새 메일이 없어도 매 주기
-    #   최근 것부터 몇 건씩 다시 분석해 채운다(무료 한도가 풀린 다음 주기에 자연히 복구된다).
-    ai_retried = retry_ai_pending(gem, nm, items, contacts, thread_cache, report)
-    if ai_retried:
-        report["aiRetried"] = ai_retried
-    # v1.2.29 — 예전 수집분(표·서식이 없는 기록)의 원문 HTML 을 몇 건씩 채운다.
-    #   읽기 전에 목록에서 '안 읽음'을 기억해 두므로, 끝날 때 restore_unread() 가 원래대로 돌려준다.
-    html_backfilled = backfill_body_html(nm, items, limit=int(getattr(args, "html_backfill", 20) or 0))
-    if html_backfilled:
-        report["bodyHtmlBackfilled"] = html_backfilled
+    if isinstance(state, dict):
+        state["nm"] = nm      # v1.2.34 — main() 의 finally 가 마지막 안전망으로 한 번 더 되돌린다
 
     def restore_unread() -> None:
         """v1.2.28 — 본문을 읽으며 '읽음'이 된 반편지함 메일을 원래 '안 읽음'으로 되돌린다.
@@ -5265,135 +5218,213 @@ def sync(args: argparse.Namespace) -> dict:
         if n:
             report["unreadRestored"] = n
 
-    if (not inbox and not sent and not is_new and not contacts_added and not inferred
-            and not drafts_refreshed and not to_repaired and not hist_merged and not att_cleaned
-            and not ai_retried and not html_backfilled):
-        report["changed"] = False
-        restore_unread()
-        return report
+    # v1.2.34 (#12820) — 로그인 뒤 수집 단계 전체를 try 로 감싼다.
+    #  AI·이미지·첨부·HTML 백필에서 예외가 나도, 이미 본문을 읽어 '읽음'이 된 원문 메일은
+    #  아래 finally 가 반드시 '안 읽음'으로 되돌린 뒤 예외를 그대로 올려 보낸다.
+    try:
+        # 사내 주소록(조직도 + 개인주소록) — 비어 있거나 --refresh-contacts 면 새로 받아 둔다.
+        #  실패해도 메일 동기화는 그대로 진행한다(발신자 이름·부서 보완만 못 할 뿐).
+        contacts_added = 0
+        if getattr(args, "refresh_contacts", False) or not data.get("contacts"):
+            try:
+                fetched = nm.fetch_contacts(report=report)
+            except Exception as e:  # noqa: BLE001 - 주소록 실패가 동기화를 막지 않는다
+                fetched = []
+                report["warnings"].append(f"사내 주소록 수집 실패: {type(e).__name__}: {str(e)[:200]}")
+            if fetched:
+                data["contacts"] = fetched
+                contacts_added = len(fetched)
+        contacts = load_contacts(data)
 
-    def analyze(mail: dict, kind: str) -> dict:
-        # v1.2.21 — 기록 보관만 AI 생략, 나머지는 3단 정밀 분석(스레드 증분) · 첨부 핵심 내용 포함
-        return analyze_mail(gem, mail, kind, contacts, thread_cache=thread_cache, stats=report, fetcher=nm)
-
-    added = 0
-    title_sent: list[str] = []
-    title_inbox: list[str] = []
-    # v1.2.25 (#9968) — 🔴 즉시(우선순위 1) 메일을 🟡 흐름 참고보다 먼저 분석한다.
-    #   무료 Gemini 한도가 빠듯한 날에도 중요 메일은 AI 분석을 받도록 순서를 보장한다.
-    staged = []
-    for row in inbox:
-        detail = nm.read_mail("inbox", row["mf_no"])
-        # v1.2.28 — 목록에서 읽어 온 원문 '안 읽음' 상태를 항목에 남긴다
-        detail["unread"] = bool(row.get("unread"))
-        if not detail.get("subject"):
-            detail["subject"] = row["subject"]
-        staged.append((int(prefilter(detail, contacts).get("priority") or 2), row, detail))
-    staged.sort(key=lambda t: t[0])          # 안정 정렬 — 같은 등급 안에서는 최신순 그대로
-    for _pri, row, detail in staged:
-        title_inbox.append(str(detail.get("subject") or "") + "\n" + str(detail.get("bodyText") or ""))
-        if args.images and detail.get("images"):
-            detail["imagesData"] = collect_images(nm, detail["images"], report)
-        analysis = analyze(detail, "받은편지함")
-        new_item = build_item(detail, analysis, contacts, now)
-        target = find_thread_target(items, detail["subject"], detail["date"]) if args.thread_merge else None
-        if target is not None:
-            merge_into_thread(target, new_item)
-        else:
-            items.append(new_item)
-            added += 1
-        rec = next((r for r in report["new_inbox"] if r["mf_no"] == row["mf_no"]), None)
-        if rec is not None:
-            rec.update({"priority": new_item["priority"], "sender": new_item["sender"],
-                        "summary": new_item["summary"][:120],
-                        "merged_into": target.get("id") if target else None})
-
-    for row in sent:
-        if not args.track_replies:
-            break
-        detail = nm.read_mail("sent", row["mf_no"])
-        detail["unread"] = False          # 보낸편지함은 '안 읽음' 개념이 없다
-        if not detail.get("subject"):
-            detail["subject"] = row["subject"]
-        title_sent.append(str(detail.get("subject") or "") + "\n" + str(detail.get("bodyText") or ""))
-        analysis = analyze(detail, "보낸편지함")
-        hit = apply_sent_reply(items, detail, analysis, contacts)
-        if hit:
-            report["replied"].append({"sent_mf_no": row["mf_no"], "target": hit["id"], "subject": detail["subject"][:60]})
-
-    refreshed = refresh_copied_summaries(items, contacts)   # 예전 '본문 복붙' 요약 → 3인칭 (v1.2.7)
-    # v1.2.17 — 사진 첨부 썸네일: 이름 빈 칩·주소 없는 사진 첨부를 몇 건씩 다시 읽어 고친다
-    att_fixed = refresh_attachment_meta(nm, items, limit=int(getattr(args, "attach_refresh", 4) or 0))
-    if att_fixed:
-        report["attachmentsRefreshed"] = att_fixed
-    if refreshed:
-        report["summariesRefreshed"] = refreshed
-    if drafts_refreshed:                      # 옛 답장 초안 3종 → 실무형 3안 (v1.2.8)
-        report["draftsRefreshed"] = drafts_refreshed
-    if gem is not None:      # v1.2.25 (#10035) — 이번 동기화에서 우회 모델로 갈아탔는지 로그에 남긴다
-        report["geminiModel"] = getattr(gem, "model", "") or ""
-        if getattr(gem, "withdrawn", False):
-            report["geminiFallback"] = True
-    changed = bool(refreshed or drafts_refreshed or added or report["replied"] or contacts_added or inferred
-                   or to_repaired or att_fixed or hist_merged or att_cleaned or ai_retried or html_backfilled
-                   or any(m.get("merged_into") for m in report["new_inbox"]))
-    if is_new:
-        changed = True      # 첫 실행이면 메일이 0건이어도 보드를 만든다(페이지가 열리도록)
-    report["changed"] = changed
-    restore_unread()
-    if not changed:
-        return report
-
-    # meta
-    stamp = now.strftime("%Y-%m-%d %H:%M")
-    data["updatedAt"] = f"{stamp} (KST)"
-    crit = data.setdefault("criteria", {})
-    for older, newer in (("prev4VerifiedAt", "prev3VerifiedAt"), ("prev3VerifiedAt", "prev2VerifiedAt"),
-                         ("prev2VerifiedAt", "prevVerifiedAt"), ("prevVerifiedAt", "verifiedAt")):
-        if crit.get(newer):
-            crit[older] = crit[newer]
-    if is_new:
-        crit["verifiedAt"] = (
-            f"{stamp} (KST) 최초 구축 — 최근 {seed_days}일 받은편지함 {len(inbox)}건을 읽어 {added}건 등록"
-            f" · 보낸편지함 {len(sent)}건 대조(회신 반영 {len(report['replied'])}건)"
-            f" · Gemini {report['gemini_calls']}회 호출"
-            + (f" · 사내 주소록 {contacts_added}명 수집" if contacts_added else "")
-        )
-    else:
-        crit["verifiedAt"] = (
-            f"{stamp} (KST) GitHub Actions 자동 갱신 — 받은편지함 신규 {len(inbox)}건 중 {added}건 추가"
-            f"{'·스레드 병합 ' + str(len(inbox) - added) + '건' if len(inbox) > added else ''}"
-            f" · 보낸편지함 신규 {len(sent)}건(회신 반영 {len(report['replied'])}건) · Gemini {report['gemini_calls']}회 호출"
-            + (f" · 사내 주소록 {contacts_added}명 재수집" if contacts_added else "")
-        )
-    # data.json 은 최신순 정렬(make_data.py 와 동일) — 대시보드가 위에서부터 최신으로 그린다
-    items.sort(key=lambda it: (str(it.get("lastAt") or it.get("receivedAt") or ""), str(it.get("id"))),
-               reverse=True)
-    data["items"] = items
-    # 첫 실행이라 위에서 못 채웠으면, 방금 모은 메일로 한 번 더 직급을 추론한다
-    infer_after = ensure_owner_title(data, sent_texts=title_sent, inbox_texts=title_inbox)
-    if infer_after:
-        report["owner"]["title"] = infer_after
+        # 로그인 사용자를 먼저 읽고 분류 규칙을 세운다(이름·메일·부서·VIP).
+        owner = detect_owner(nm, args.chunil_id, contacts=data.get("contacts"), data=data)
+        configure(owner, load_board_config(getattr(args, "board_config", None)))
         data["owner"] = dict(OWNER)
+        data["account"] = OWNER.get("email") or data.get("account") or ""
+        report["owner"] = {k: OWNER.get(k) for k in ("name", "title", "dept", "email")}
+        report["vips"] = [v[0] + " " + str(v[2]) for v in VIPS]
+        # 조직도 직위 칸이 비어 있으면 지난 기록에서 직급을 추론해 채운다(신규 메일이 없어도)
+        inferred = ensure_owner_title(data)
+        if inferred:
+            report["owner"]["title"] = inferred
 
-    if args.dry_run:
+        if is_new:
+            # 첫 실행: 최근 N일 메일로 보드를 새로 채운다(기존 기록을 지울 일이 없다).
+            report["mode"] = "init"
+            report["seed_days"] = seed_days
+            inbox = nm.seed_mailbox("inbox", days=seed_days, limit=seed_max)
+            sent = nm.seed_mailbox("sent", days=seed_days, limit=max(5, seed_max // 3))
+            data["source"] = f"mail.chunil.co.kr 받은편지함 (최근 {seed_days}일 · 이전 기록은 검색)"
+            data["rangeFrom"] = (now - dt.timedelta(days=seed_days)).strftime("%Y-%m-%d")
+        else:
+            inbox = [m for m in nm.list_mailbox("inbox", pages=args.max_pages, stop_below=base) if m["mf_no"] > base]
+            sent = [m for m in nm.list_mailbox("sent", pages=args.max_pages, stop_below=base) if m["mf_no"] > base]
+            inbox = inbox[: args.max_new]
+            sent = sent[: args.max_new]
+        report["new_inbox"] = [{"mf_no": m["mf_no"], "subject": m["subject"], "receivedAt": m["receivedAt"]} for m in inbox]
+        report["new_sent"] = [{"mf_no": m["mf_no"], "subject": m["subject"], "receivedAt": m["receivedAt"]} for m in sent]
+
+        drafts_refreshed = refresh_reply_drafts(items)   # 옛 답장 초안 정리 (v1.2.8)
+        # v1.2.14 — 새 메일이 없어도, 수신(To)인데 🟡로 남은 항목은 규칙만 다시 적용해 바로잡는다
+        to_repaired = repair_to_priority(items)
+        if to_repaired:
+            report["toRepaired"] = to_repaired
+        # v1.2.18 — 새 메일이 없어도 ① 쌓인 히스토리 중복 ② 웹메일 메뉴가 첨부로 붙은 기록을 정리한다
+        # v1.2.21 — 예전 수집분도 본문 인용 스레드를 히스토리에 채운다(새 메일이 없어도 1회)
+        hist_enriched = enrich_threads_from_body(items)
+        hist_merged = dedup_all_threads(items) + hist_enriched
+        att_cleaned = clean_attachments(items)
+        if hist_enriched:
+            report["historyEnriched"] = hist_enriched
+        if hist_merged:
+            report["historyMerged"] = hist_merged
+        if att_cleaned:
+            report["attachmentsCleaned"] = att_cleaned
+        gem = Gemini(args.gemini_key, args.gemini_model) if args.gemini_key else None
+        thread_cache = data.setdefault("thread_cache", {})
+        # v1.2.25 (#9968) — 429·네트워크로 AI 분석이 빠진 메일(aiPending)은 새 메일이 없어도 매 주기
+        #   최근 것부터 몇 건씩 다시 분석해 채운다(무료 한도가 풀린 다음 주기에 자연히 복구된다).
+        ai_retried = retry_ai_pending(gem, nm, items, contacts, thread_cache, report)
+        if ai_retried:
+            report["aiRetried"] = ai_retried
+        # v1.2.29 — 예전 수집분(표·서식이 없는 기록)의 원문 HTML 을 몇 건씩 채운다.
+        #   읽기 전에 목록에서 '안 읽음'을 기억해 두므로, 끝날 때 restore_unread() 가 원래대로 돌려준다.
+        html_backfilled = backfill_body_html(nm, items, limit=int(getattr(args, "html_backfill", 20) or 0))
+        if html_backfilled:
+            report["bodyHtmlBackfilled"] = html_backfilled
+
+        if (not inbox and not sent and not is_new and not contacts_added and not inferred
+                and not drafts_refreshed and not to_repaired and not hist_merged and not att_cleaned
+                and not ai_retried and not html_backfilled):
+            report["changed"] = False
+            restore_unread()
+            return report
+
+        def analyze(mail: dict, kind: str) -> dict:
+            # v1.2.21 — 기록 보관만 AI 생략, 나머지는 3단 정밀 분석(스레드 증분) · 첨부 핵심 내용 포함
+            return analyze_mail(gem, mail, kind, contacts, thread_cache=thread_cache, stats=report, fetcher=nm)
+
+        added = 0
+        title_sent: list[str] = []
+        title_inbox: list[str] = []
+        # v1.2.25 (#9968) — 🔴 즉시(우선순위 1) 메일을 🟡 흐름 참고보다 먼저 분석한다.
+        #   무료 Gemini 한도가 빠듯한 날에도 중요 메일은 AI 분석을 받도록 순서를 보장한다.
+        staged = []
+        for row in inbox:
+            detail = nm.read_mail("inbox", row["mf_no"])
+            # v1.2.28 — 목록에서 읽어 온 원문 '안 읽음' 상태를 항목에 남긴다
+            detail["unread"] = bool(row.get("unread"))
+            if not detail.get("subject"):
+                detail["subject"] = row["subject"]
+            staged.append((int(prefilter(detail, contacts).get("priority") or 2), row, detail))
+        staged.sort(key=lambda t: t[0])          # 안정 정렬 — 같은 등급 안에서는 최신순 그대로
+        for _pri, row, detail in staged:
+            title_inbox.append(str(detail.get("subject") or "") + "\n" + str(detail.get("bodyText") or ""))
+            if args.images and detail.get("images"):
+                detail["imagesData"] = collect_images(nm, detail["images"], report)
+            analysis = analyze(detail, "받은편지함")
+            new_item = build_item(detail, analysis, contacts, now)
+            target = find_thread_target(items, detail["subject"], detail["date"]) if args.thread_merge else None
+            if target is not None:
+                merge_into_thread(target, new_item)
+            else:
+                items.append(new_item)
+                added += 1
+            rec = next((r for r in report["new_inbox"] if r["mf_no"] == row["mf_no"]), None)
+            if rec is not None:
+                rec.update({"priority": new_item["priority"], "sender": new_item["sender"],
+                            "summary": new_item["summary"][:120],
+                            "merged_into": target.get("id") if target else None})
+
+        for row in sent:
+            if not args.track_replies:
+                break
+            detail = nm.read_mail("sent", row["mf_no"])
+            detail["unread"] = False          # 보낸편지함은 '안 읽음' 개념이 없다
+            if not detail.get("subject"):
+                detail["subject"] = row["subject"]
+            title_sent.append(str(detail.get("subject") or "") + "\n" + str(detail.get("bodyText") or ""))
+            analysis = analyze(detail, "보낸편지함")
+            hit = apply_sent_reply(items, detail, analysis, contacts)
+            if hit:
+                report["replied"].append({"sent_mf_no": row["mf_no"], "target": hit["id"], "subject": detail["subject"][:60]})
+
+        refreshed = refresh_copied_summaries(items, contacts)   # 예전 '본문 복붙' 요약 → 3인칭 (v1.2.7)
+        # v1.2.17 — 사진 첨부 썸네일: 이름 빈 칩·주소 없는 사진 첨부를 몇 건씩 다시 읽어 고친다
+        att_fixed = refresh_attachment_meta(nm, items, limit=int(getattr(args, "attach_refresh", 4) or 0))
+        if att_fixed:
+            report["attachmentsRefreshed"] = att_fixed
+        if refreshed:
+            report["summariesRefreshed"] = refreshed
+        if drafts_refreshed:                      # 옛 답장 초안 3종 → 실무형 3안 (v1.2.8)
+            report["draftsRefreshed"] = drafts_refreshed
+        if gem is not None:      # v1.2.25 (#10035) — 이번 동기화에서 우회 모델로 갈아탔는지 로그에 남긴다
+            report["geminiModel"] = getattr(gem, "model", "") or ""
+            if getattr(gem, "withdrawn", False):
+                report["geminiFallback"] = True
+        changed = bool(refreshed or drafts_refreshed or added or report["replied"] or contacts_added or inferred
+                       or to_repaired or att_fixed or hist_merged or att_cleaned or ai_retried or html_backfilled
+                       or any(m.get("merged_into") for m in report["new_inbox"]))
+        if is_new:
+            changed = True      # 첫 실행이면 메일이 0건이어도 보드를 만든다(페이지가 열리도록)
+        report["changed"] = changed
         restore_unread()
-        report["written"] = None
-        return report
+        if not changed:
+            return report
 
-    compress = page_supports_gzip(args.data_enc)
-    out = encrypt_payload(data, pin, compress=compress)
-    tmp = args.out or (args.data_enc + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
-    if args.out and args.out != args.data_enc:
-        pass
-    else:
-        os.replace(tmp, args.data_enc)
-    report["written"] = tmp if args.out else args.data_enc
-    report["size"] = os.path.getsize(report["written"])
-    report["plainBytes"] = out["plainBytes"]
-    return report
+        # meta
+        stamp = now.strftime("%Y-%m-%d %H:%M")
+        data["updatedAt"] = f"{stamp} (KST)"
+        crit = data.setdefault("criteria", {})
+        for older, newer in (("prev4VerifiedAt", "prev3VerifiedAt"), ("prev3VerifiedAt", "prev2VerifiedAt"),
+                             ("prev2VerifiedAt", "prevVerifiedAt"), ("prevVerifiedAt", "verifiedAt")):
+            if crit.get(newer):
+                crit[older] = crit[newer]
+        if is_new:
+            crit["verifiedAt"] = (
+                f"{stamp} (KST) 최초 구축 — 최근 {seed_days}일 받은편지함 {len(inbox)}건을 읽어 {added}건 등록"
+                f" · 보낸편지함 {len(sent)}건 대조(회신 반영 {len(report['replied'])}건)"
+                f" · Gemini {report['gemini_calls']}회 호출"
+                + (f" · 사내 주소록 {contacts_added}명 수집" if contacts_added else "")
+            )
+        else:
+            crit["verifiedAt"] = (
+                f"{stamp} (KST) GitHub Actions 자동 갱신 — 받은편지함 신규 {len(inbox)}건 중 {added}건 추가"
+                f"{'·스레드 병합 ' + str(len(inbox) - added) + '건' if len(inbox) > added else ''}"
+                f" · 보낸편지함 신규 {len(sent)}건(회신 반영 {len(report['replied'])}건) · Gemini {report['gemini_calls']}회 호출"
+                + (f" · 사내 주소록 {contacts_added}명 재수집" if contacts_added else "")
+            )
+        # data.json 은 최신순 정렬(make_data.py 와 동일) — 대시보드가 위에서부터 최신으로 그린다
+        items.sort(key=lambda it: (str(it.get("lastAt") or it.get("receivedAt") or ""), str(it.get("id"))),
+                   reverse=True)
+        data["items"] = items
+        # 첫 실행이라 위에서 못 채웠으면, 방금 모은 메일로 한 번 더 직급을 추론한다
+        infer_after = ensure_owner_title(data, sent_texts=title_sent, inbox_texts=title_inbox)
+        if infer_after:
+            report["owner"]["title"] = infer_after
+            data["owner"] = dict(OWNER)
+
+        if args.dry_run:
+            restore_unread()
+            report["written"] = None
+            return report
+
+        compress = page_supports_gzip(args.data_enc)
+        out = encrypt_payload(data, pin, compress=compress)
+        tmp = args.out or (args.data_enc + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
+        if args.out and args.out != args.data_enc:
+            pass
+        else:
+            os.replace(tmp, args.data_enc)
+        report["written"] = tmp if args.out else args.data_enc
+        report["size"] = os.path.getsize(report["written"])
+        report["plainBytes"] = out["plainBytes"]
+        return report
+    finally:
+        # v1.2.34 — 정상 종료·예외 종료 모두 이 줄을 지난다(두 번 불러도 한 번만 되돌린다).
+        restore_unread()
 
 
 def collect_images(nm: Nmail, imgs: list[dict], report: dict, *, cap_each: int = 300_000,
@@ -5635,14 +5666,20 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print("경고: " + msg, file=sys.stderr)
 
+    state: dict = {}          # v1.2.34 — sync() 가 로그인한 Nmail 을 여기에 닮긴다(마지막 복원용)
     try:
-        report = sync(args)
+        report = sync(args, state)
     except NmailError as e:
         print(f"웹메일 오류: {e}", file=sys.stderr)
         return 3
     except (GeminiError, ValueError, OSError) as e:
         print(f"실행 오류: {e}", file=sys.stderr)
         return 4
+    finally:
+        # v1.2.34 (#12820) — 수집이 어떤 예외로 끊겨도 이미 읽은 원문 메일은 마지막으로 되돌린다.
+        #  (sync() 안의 finally 가 이미 되돌렸으면 남은 것이 없어 그대로 끝난다.)
+        if state.get("nm") is not None:
+            restore_nm_unread(state["nm"], label="main")
 
     write_github_output(report)
     if args.json:
