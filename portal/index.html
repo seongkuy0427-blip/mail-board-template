@@ -1674,7 +1674,7 @@
       </div>
     </div>
     <div class="wrap hd-sub">
-      <span class="ver-badge" id="verBadge" title="현재 화면 버전">v1.2.35</span>
+      <span class="ver-badge" id="verBadge" title="현재 화면 버전">v1.2.36</span>
       <button type="button" class="wx-chip" id="wxBar" aria-expanded="false" aria-controls="wxBody" title="눌러서 시간별·7일 예보 보기">
         <span class="wx-ico">🌤️</span><span class="wx-loc">인천 부평</span><span class="wx-t" id="wxTemp">—</span>
         <span class="wx-al" id="wxAlert"></span>
@@ -1913,7 +1913,7 @@
 
   /* 🏷️ 화면 버전 — 포털 모드는 서버가 <head>에 넣어 준 window.__PORTAL_VERSION__ 이 우선,
      GitHub Pages(정적) 사본은 이 파일의 버전을 쓴다. */
-  const APP_VER = String(window.__PORTAL_VERSION__ || "1.2.35").replace(/^v/i, "");
+  const APP_VER = String(window.__PORTAL_VERSION__ || "1.2.36").replace(/^v/i, "");
   /* 🌃 왼쪽 사옥 배너 — 일출 ↔ 야경 30초 주기 전환 (#10275: 30초 · #10263: 블러+페이드).
      두 사진을 CSS 로 겹쳐 두고 30초(30,000ms)마다 .is-night 를 토글한다(2.6초 블러+크로스페이드).
      팝업·알림 없음, 토큰 소비 0. 새로고침하면 다시 일출부터 시작한다. */
@@ -3301,6 +3301,7 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
   const liveItems = () => items().filter((i) => !isArchived(i));
   const archItems = () => items().filter(isArchived);
   const stateOf = (it) => itemState(it.id);
+  /* ✅ 확인(메일 목록에서 치운 상태). v1.2.36 — 캘린더 일정 완료(isCalDone, mb_cal_meta_v1[id].done)와는 별개다 */
   const isDone = (it) => stateOf(it).status === "done";
 
   /* ---------------- ⚙️ 내 분류 규칙 (이 기기에서만) ----------------
@@ -4117,21 +4118,23 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
        더 오래된 🔴 은 아래 ‘즉시’ 줄에서 구체적 할 일이 있을 때만 다시 올라온다. */
     const keep = (it) => !BF_ROUTINE.test(String((it && it.title) || "")) && !BF_TEST.test(String((it && it.title) || ""));
     /* 오늘 마감이 먼저 — 이미 늦은 건(지연)은 그다음, 최근에 놓친 것부터 */
-    entries.filter((e) => e.day === 0 && keep(e.it) && replyOf(e.it) !== "replied")
+    /* v1.2.36 — 📅 등록 메일은 캘린더 완료(isCalDone)로, 나머지는 메일 확인(isDone)으로 ①에서 뺀다.
+       메일 확인만 한 등록 메일은 ①에서는 빠지고 ② 오늘·내일 일정에 그대로 남는다. */
+    entries.filter((e) => e.day === 0 && !isDone(e.it) && keep(e.it) && replyOf(e.it) !== "replied")
       .sort((a, b) => ((deadlineMs(a.it) || Infinity) - (deadlineMs(b.it) || Infinity)) || (rank(a.it) - rank(b.it)))
       .forEach((e) => push(e.it, 0, bfAction(e.it)));
-    entries.filter((e) => e.day < 0 && e.day >= -3 && keep(e.it) && replyOf(e.it) !== "replied")
+    entries.filter((e) => e.day < 0 && e.day >= -3 && !isDone(e.it) && keep(e.it) && replyOf(e.it) !== "replied")
       .sort((a, b) => (b.day - a.day) || (rank(a.it) - rank(b.it)))
       .forEach((e) => push(e.it, 1, bfAction(e.it)));
     /* 기한이 없거나 내일까지인 🔴 만 — D-6·D-9 처럼 먼 기한의 🔴 은 ‘오늘 할 일’이 아니다 */
     p1Items().filter((it) => {
-      if (isDone(it) || replyOf(it) === "replied" || !keep(it)) return false;
+      if (isDone(it) || isCalDone(it) || replyOf(it) === "replied" || !keep(it)) return false;
       const due = dueOf(it);
       return !due || diffDays(due, todayY()) <= 1;
     })
       .sort((a, b) => (rank(a) - rank(b)) || timeDesc(a, b))
       .forEach((it) => { const act = bfAction(it); if (act) push(it, 2, act); });
-    entries.filter((e) => e.day === 1 && keep(e.it))
+    entries.filter((e) => e.day === 1 && !isDone(e.it) && keep(e.it))
       .sort((a, b) => (rank(a.it) - rank(b.it)))
       .forEach((e) => push(e.it, 3, bfAction(e.it)));
     /* 📌 완료하지 않은 지난 수기 일정 — ✅ 완료를 누르거나 날짜를 미래로 옮기기 전까지 계속 올라온다 (v1.2.21 #9450).
@@ -4176,7 +4179,7 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
         try { n = relatedMails(c).list.length; } catch (e) { n = 0; }
         out.push({ kind: "cus", id: String(c.id), title: c.title, memo: String(c.memo || "").trim(), n: n, day: lab, idx: idx });
       });
-      calItems().filter((it) => calDate(it) === date && !isDone(it)).forEach((it) => {
+      calItems().filter((it) => calDate(it) === date && !isCalDone(it)).forEach((it) => {
         out.push({ kind: "mail", id: String(it.id), title: calTitle(it), memo: calMemo(it), n: 0, day: lab, idx: idx, it: it });
       });
     });
@@ -4224,13 +4227,16 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
     return bfItem(row, "mail", it.id);
   }
 
-  /* ── ✓ 완료 버튼 (v1.2.30) ─────────────────────────────────────────────
+  /* ── ✓ 완료 버튼 (v1.2.30 · v1.2.36) ─────────────────────────────────
      브리핑 줄 오른쪽의 작은 버튼. 누르면 브리핑에서만 그 줄이 빠지고,
-     수기 일정은 캘린더에 ✅ 완료로, 메일은 보드·캘린더에 완료로 그대로 남는다(지우지 않는다). */
+     수기 일정(cus)은 캘린더에 ✅ 완료로, ② 오늘·내일 일정의 등록 메일(calmail)은 캘린더 일정만,
+     ①·③ 메일(mail)은 메일 확인(setDone)만 바꾼다 — 캘린더 일정은 줄이지 않는다(지우지 않는다). */
   function bfDoneBtn(kind, id) {
     const tip = kind === "cus"
       ? "✓ 완료 — 브리핑에서 빼고 캘린더에 ✅ 완료로 남깁니다 (일정은 지워지지 않습니다)"
-      : "✓ 완료 — 브리핑에서 빼고 보드에서 완료 처리합니다 (캘린더에는 완료로 남습니다)";
+      : (kind === "calmail"
+        ? "✓ 완료 — 캘린더 일정을 완료로 남기고 브리핑·D-3 추적에서 뺍니다 (메일 확인과는 별개)"
+        : "✓ 완료 — 브리핑에서 빼고 메일을 ✅ 확인 처리합니다 (캘린더 일정은 그대로 둡니다)");
     return '<button type="button" class="bf-done-btn" data-bf-done="' + esc(kind) + '" data-bf-id="' + esc(id) + '"' +
       ' title="' + esc(tip) + '" aria-label="✓ 완료 처리">✓ 완료</button>';
   }
@@ -4275,7 +4281,8 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
             '<span class="bf-main"><span class="bf-tt">' + esc(x.title) + "</span>" +
             '<span class="bf-ac">' + esc(bfClip(sub)) + "</span></span>" +
             bfBadgeHtml({ t: x.day, hot: false }) + "</button>";
-          return bfItem(row, go, x.id);
+          /* v1.2.36 — ② 오늘·내일 일정의 등록 메일은 캘린더 일정 완료(setCalDone)를 쓴다 */
+          return bfItem(row, x.kind === "cus" ? "cus" : "calmail", x.id);
         }).join("") + "</div>";
     }
 
@@ -4388,9 +4395,10 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
       toast("인천 부평 시간별·7일 예보를 열었습니다", 2400);
     }
   }
-  /* ✓ 완료 (v1.2.30) — 브리핑 줄에서 바로 완료. 브리핑 모달은 닫지 않는다.
-     · 수기 일정: cusSetDone(id, true) → 캘린더에 ✅ 완료로 남고 브리핑 ①·📅에서 빠진다
-     · 메일: setDone(it.id, true) → 보드·캘린더에 완료로 남고 브리핑 ①·③에서 빠진다 */
+  /* ✓ 완료 (v1.2.30 · v1.2.36) — 브리핑 줄에서 바로 완료. 브리핑 모달은 닫지 않는다.
+     · 수기 일정(cus): cusSetDone(id, true) → 캘린더에 ✅ 완료로 남고 브리핑 ①·📅에서 빠진다
+     · ② 오늘·내일 일정의 등록 메일(calmail): setCalDone(id, true) → 캘린더 일정만 ✅ 완료 (메일 확인은 그대로)
+     · ① 할 일·③ 밤새 메일(mail): setDone(id, true) → 메일만 ✅ 확인 (캘린더 일정은 줄이지 않는다) */
   function briefDone(kind, id) {
     if (!id) return;
     if (kind === "cus") {
@@ -4402,7 +4410,12 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
     }
     const it = byId(id);
     if (!it) { toast("이 메일을 찾지 못했습니다"); return; }
-    if (!isDone(it)) setDone(it.id, true);   /* setDone 이 보드·캘린더·브리핑을 함께 다시 그린다 */
+    if (kind === "calmail") {
+      if (!isCalDone(it)) setCalDone(it.id, true);   /* setCalDone 이 캘린더·D-3·브리핑을 함께 다시 그린다 */
+      else briefRender();
+      return;
+    }
+    if (!isDone(it)) setDone(it.id, true);   /* setDone 이 보드·브리핑 ①·③을 함께 다시 그린다 */
     else briefRender();
   }
   function briefCanAuto() {
@@ -4459,8 +4472,11 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
   const d3Soon = (dd) => dd !== null && dd !== undefined && dd <= D3_N;
   /* 메일 한 건 → D-3 항목 (대상이 아니면 null) */
   function d3MailEntry(it) {
-    if (!it || it.id == null || isDone(it)) return null;
+    if (!it || it.id == null) return null;
     const pin = isPinned(it), cal = !!calDate(it), reply = d3Reply(it);
+    /* v1.2.36 — 📅 등록한 메일은 캘린더 완료(isCalDone)로, 나머지 메일은 메일 확인(isDone)으로 뺀다.
+       즉시 확인에서 ✅ 확인만 한 등록 메일은 캘린더 일정이라 D-3 추적에 그대로 남는다. */
+    if (cal ? isCalDone(it) : isDone(it)) return null;
     if (isArchived(it) && !pin && !cal) return null;        /* 이전 기록은 📌·📅 로 찍은 것만 */
     if (priorityOf(it) === 3 && !pin && !cal && !reply) return null;
     const own = !!(dueOf(it) || calDate(it));               /* 메일에 붙은 기한·등록일 */
@@ -4623,12 +4639,40 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
     return t || ((it && it.title) || "");
   }
   function calMemo(it) { const m = calMetaOf(it && it.id); return m ? String(m.memo || "").trim() : ""; }
+  /* ---------------- ✅ 캘린더 일정 완료 (v1.2.36) ----------------
+     메일 목록의 ✅ 확인(isDone — KPI 완료·목록 숨김·원문 읽음)과 캘린더 일정의 ✅ 완료는 다른 상태다.
+     예전에는 둘이 isDone 하나를 함께 써서, 즉시 확인에서 ✅ 확인만 눌러도 캘린더 칸·카드에 줄이 그어졌다.
+     일정 완료는 calmeta(mb_cal_meta_v1[id].done)에 따로 저장한다 — PC·휴대폰은 /api/state calmeta 구역으로 함께 본다. */
+  function isCalDone(it) { const m = calMetaOf(it && it.id); return !!(m && m.done === true); }
+  function calDoneFlagSet(id, done) {
+    const m = calMetaLoad();
+    const cur = (m[id] && typeof m[id] === "object") ? m[id] : null;
+    if (done) {
+      m[id] = Object.assign({}, cur || {}, { done: true, doneAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+    } else if (cur) {
+      const next = Object.assign({}, cur); delete next.done; delete next.doneAt;
+      if (!String(next.title || "").trim() && !String(next.memo || "").trim()) delete m[id];
+      else { next.updatedAt = new Date().toISOString(); m[id] = next; }
+    } else return false;
+    calMetaSave();
+    return true;
+  }
+  /* 📅 내 캘린더 — 등록한 메일 카드의 [✅ 완료] / [↩️ 완료 취소] */
+  function setCalDone(id, done) {
+    const it = byId(id); if (!it) return;
+    calDoneFlagSet(id, !!done);
+    renderKpi(); renderSeg(); renderCalendar(); renderList();
+    if (view.openId === id) $("drawerContent").innerHTML = drawerHtml(it);
+    if (briefIsOpen()) briefRender();
+    toast(done ? "✅ 완료 — 캘린더 일정을 완료로 남기고 브리핑·D-3 추적에서 뺐습니다" : "↩ 완료를 취소해 캘린더 일정을 다시 추적합니다");
+  }
   function calMetaSet(id, title, memo) {
     const it = byId(id); if (!it) return false;
     const t = String(title || "").trim().slice(0, 80), mm = String(memo || "").trim().slice(0, 120);
     const m = calMetaLoad();
-    if (!t && !mm) delete m[id];
-    else m[id] = { title: t, memo: mm, updatedAt: new Date().toISOString() };
+    const prev = calMetaOf(id);    /* v1.2.36 — 완료 표시(done)는 제목·메모를 고쳐도 그대로 둔다 */
+    if (!t && !mm && !(prev && prev.done)) delete m[id];
+    else m[id] = Object.assign({}, prev || {}, { title: t, memo: mm, updatedAt: new Date().toISOString() });
     calMetaSave();     /* localStorage + ☁️ 클라우드 동기화(포털은 /api/state) */
     CAL_EDIT = null; CAL_EDIT_DRAFT = null;
     renderCalendar(); renderKpi(); renderList();
@@ -4657,10 +4701,10 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
      위(제목) · 가운데(발신자·날짜·메모) · 아래 버튼 줄 [✅ 완료] [✏️ 수정] [📅 옮기기] [✕ 삭제] → 인라인 폼
      v1.2.30 — 수기 일정과 같이 ✅ 완료 / ↩️ 완료 취소로 브리핑·D-3 추적에서 바로 뺀다(캘린더에는 남긴다) */
   function calActsHtml(it) {
-    const id = esc(it.id), done = isDone(it);
+    const id = esc(it.id), done = isCalDone(it);
     return '<div class="cus-acts">' +
-      '<button type="button" class="ca done' + (done ? " on" : "") + '" data-done-tog="' + id + '" aria-pressed="' + (done ? "true" : "false") + '" title="' +
-        (done ? "완료를 취소하고 다시 추적합니다(브리핑에 다시 올라옵니다)" : "✅ 완료 — 브리핑·D-3 추적에서 빼고 캘린더에는 완료로 남깁니다") + '">' +
+      '<button type="button" class="ca done' + (done ? " on" : "") + '" data-cal-done-tog="' + id + '" aria-pressed="' + (done ? "true" : "false") + '" title="' +
+        (done ? "완료를 취소하고 다시 추적합니다(브리핑에 다시 올라옵니다)" : "✅ 완료 — 캘린더 일정을 완료로 남기고 브리핑·D-3 추적에서 뺍니다 (메일 확인과는 별개)") + '">' +
         (done ? "↩️ 완료 취소" : "✅ 완료") + "</button>" +
       '<button type="button" class="ca' + (CAL_EDIT === it.id ? " on" : "") + '" data-cal-edit="' + id + '" title="캘린더에 보이는 제목·메모를 고칩니다 (원본 메일 제목은 그대로)">✏️ 수정</button>' +
       '<button type="button" class="ca' + (CAL_MOVE === it.id ? " on" : "") + '" data-cal-move="' + id + '" title="제목은 그대로 두고 등록 날짜만 다른 날로 옮깁니다">📅 옮기기</button>' +
@@ -4679,7 +4723,7 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
   }
   function sideCardMail(it) {
     const editing = CAL_EDIT === it.id, moving = CAL_MOVE === it.id;
-    const reg = calDate(it), memo = calMemo(it), done = isDone(it);
+    const reg = calDate(it), memo = calMemo(it), done = isCalDone(it);
     return '<div class="side-card mail' + (done ? " is-done" : "") + (editing || moving ? " open" : "") + '" data-open="' + esc(it.id) + '" role="button" tabindex="0" title="누르면 메일 상세 열기">' +
       '<div class="sc-top"><span class="badge ' + (done ? "b-done" : "b-cal on") + '">' +
         esc(done ? "✅ 완료" : "📅 " + (reg ? String(reg).slice(5).replace("-", "/") : "등록")) + '</span><span class="sc-t">' + esc(calTitle(it)) + '</span></div>' +
@@ -4783,6 +4827,7 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
     const m = calLoad();
     if (m[id]) {
       delete m[id]; calSave();
+      calDoneFlagSet(id, false);   /* v1.2.36 — 캘린더에서 빼면 일정 완료 표시도 함께 지운다 */
       if (CAL_EDIT === id) { CAL_EDIT = null; CAL_EDIT_DRAFT = null; }
       if (CAL_MOVE === id) { CAL_MOVE = null; CAL_MOVE_DRAFT = ""; }
       toast("캘린더에서 뺐습니다 — " + shortTitle(it));
@@ -5298,10 +5343,10 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
       if (hol) inner += '<span class="hn">' + esc(hol) + "</span>";
       if (total) {
         if (cus.length) inner += '<span class="ev cus' + (cus[0].done ? " done" : "") + '">📌 ' + esc(shortTitle({ title: cus[0].title })) + "</span>";
-        else inner += list.slice(0, 1).map((it) => '<span class="ev' + (it.urgency === "urgent" ? " urgent" : "") + (isDone(it) ? " done" : "") + '">' + esc(shortTitle(it)) + "</span>").join("");
+        else inner += list.slice(0, 1).map((it) => '<span class="ev' + (it.urgency === "urgent" ? " urgent" : "") + (isCalDone(it) ? " done" : "") + '">' + esc(shortTitle(it)) + "</span>").join("");
         if (total > 1) inner += '<span class="ev">+' + (total - 1) + "건</span>";
         inner += '<div class="dotrow">' + cus.slice(0, 2).map(() => '<i class="urgent"></i>').join("") +
-          list.slice(0, 4).map((it) => '<i class="' + (isDone(it) ? "done" : (it.urgency === "urgent" ? "urgent" : "")) + '"></i>').join("") + "</div>";
+          list.slice(0, 4).map((it) => '<i class="' + (isCalDone(it) ? "done" : (it.urgency === "urgent" ? "urgent" : "")) + '"></i>').join("") + "</div>";
       }
       cells.push('<div class="day' + (total ? " has" : "") + (wd === 0 ? " sun" : (wd === 6 ? " sat" : "")) + (hol ? " hol" : "") +
         (isToday ? " today" : "") + (isSel ? " sel" : "") + '" data-day="' + key + '" role="button" tabindex="0">' + inner + "</div>");
@@ -8239,9 +8284,9 @@ try { view.calOpen = LSK.getItem(LS.cal) === "1"; } catch (e) {}
     const cl = e.target.closest("[data-cus-del]");
     if (cl) { e.preventDefault(); e.stopPropagation(); cusDel(cl.dataset.cusDel); return; }
     if (cusActionClick(e)) { e.preventDefault(); e.stopPropagation(); return; }
-    /* v1.2.30 — 📅 등록한 메일 카드의 ✅ 완료 / ↩️ 완료 취소 (카드 클릭 → 메일 열림으로 번지지 않게) */
-    const md = e.target.closest("[data-done-tog]");
-    if (md) { e.preventDefault(); e.stopPropagation(); const it = byId(md.dataset.doneTog); if (it) setDone(it.id, !isDone(it)); return; }
+    /* v1.2.36 — 📅 등록한 메일 카드의 ✅ 완료 / ↩️ 완료 취소 — 메일 확인(isDone)과 따로 캘린더 일정 완료(isCalDone)를 바꾼다 */
+    const md = e.target.closest("[data-cal-done-tog]");
+    if (md) { e.preventDefault(); e.stopPropagation(); const it = byId(md.dataset.calDoneTog); if (it) setCalDone(it.id, !isCalDone(it)); return; }
     if (e.target.closest("form[data-cus-form]")) return;  /* 폼 안 입력은 카드 선택으로 번지지 않게 */
     const ce = e.target.closest("[data-cal-edit]");
     if (ce) { e.preventDefault(); e.stopPropagation(); calEditOpen(ce.dataset.calEdit); return; }
