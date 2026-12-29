@@ -71,7 +71,7 @@ import backfill_archive as bfa  # noqa: E402  (scripts/backfill_archive.py — �
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 
-VERSION = "1.2.36"
+VERSION = "1.2.37"
 APP_NAME = "CHUNIL Smart Mail Portal"
 KST = dt.timezone(dt.timedelta(hours=9))
 COOKIE_NAME = "chunil_portal"
@@ -1140,6 +1140,7 @@ def run_sync(uid: str, *, reason: str = "auto", force_contacts: bool = False) ->
             ai_retried = (sm.retry_ai_pending(gem, nm, board.get("items") or [], contacts,
                                               board["thread_cache"], report)
                           if gem is not None else 0)
+            restore_unread()      # v1.2.37 — aiPending 재분석도 읽은 자리마다 되돌린다(마지막 안전망 한 번 더)
 
             if not inbox and not sent and not first:
                 try:      # 새 메일이 없어도 예전 요약·답장 초안은 한 번 정리한다 (v1.2.7 · v1.2.8)
@@ -1153,6 +1154,7 @@ def run_sync(uid: str, *, reason: str = "auto", force_contacts: bool = False) ->
                         atomic_write_json(board_path, board, mode=0o600)
                 except Exception as e:  # noqa: BLE001 - 정리가 실패해도 동기화 상태는 그대로 알린다
                     print(f"[sync] {uid} 요약 정리 실패: {type(e).__name__}", file=sys.stderr)
+                restore_unread()      # v1.2.37 — 첨부 보정이 읽은 원문도 그 자리에서 되돌린다
                 if ai_retried:
                     atomic_write_json(board_path, board, mode=0o600)
                     print(f"[sync] {uid} aiPending 재분석 {ai_retried}건 채움", flush=True)
@@ -1162,6 +1164,7 @@ def run_sync(uid: str, *, reason: str = "auto", force_contacts: bool = False) ->
                 except Exception as e:  # noqa: BLE001 - 백필 실패가 동기화를 막지 않는다
                     html_filled = 0
                     print(f"[sync] {uid} 원문 HTML 백필 경고: {type(e).__name__}: {str(e)[:160]}", flush=True)
+                restore_unread()      # v1.2.37 — 백필이 읽은 원문도 그 자리에서 되돌린다
                 if html_filled:
                     atomic_write_json(board_path, board, mode=0o600)
                     print(f"[sync] {uid} 예전 메일 원문 HTML {html_filled}건 채움", flush=True)
@@ -1224,6 +1227,7 @@ def run_sync(uid: str, *, reason: str = "auto", force_contacts: bool = False) ->
             replied = 0
             for row in sent:
                 detail = nm.read_mail("sent", row["mf_no"])
+                restore_unread()      # v1.2.37 — 보낸편지함도 읽은 그 자리에서 되돌린다
                 detail["unread"] = False      # 보낸편지함은 '안 읽음' 개념이 없다
                 if not detail.get("subject"):
                     detail["subject"] = row["subject"]
@@ -1246,6 +1250,7 @@ def run_sync(uid: str, *, reason: str = "auto", force_contacts: bool = False) ->
             except Exception as e:  # noqa: BLE001 - 첨부 보정 실패가 동기화를 막지 않는다
                 atts_fixed = 0
                 print(f"[sync] {uid} 첨부 목록 보정 경고: {type(e).__name__}: {str(e)[:160]}", flush=True)
+            restore_unread()      # v1.2.37 — 첨부 보정이 읽은 원문도 그 자리에서 되돌린다
             if atts_fixed:
                 print(f"[sync] {uid} 사진 첨부 목록 {atts_fixed}건 다시 읽음", flush=True)
             # v1.2.29 — 예전 수집분의 원문 HTML(표·서식)을 몇 건씩 채운다(읽는 동안 '안 읽음'은 restore_unread 가 되돌린다)
@@ -1254,6 +1259,7 @@ def run_sync(uid: str, *, reason: str = "auto", force_contacts: bool = False) ->
             except Exception as e:  # noqa: BLE001 - 백필 실패가 동기화를 막지 않는다
                 html_filled = 0
                 print(f"[sync] {uid} 원문 HTML 백필 경고: {type(e).__name__}: {str(e)[:160]}", flush=True)
+            restore_unread()      # v1.2.37 — 백필이 읽은 원문도 그 자리에서 되돌린다
             if html_filled:
                 print(f"[sync] {uid} 예전 메일 원문 HTML {html_filled}건 채움", flush=True)
             # ── 메타
@@ -1687,24 +1693,43 @@ def mail_analyze(uid: str, mail_id: str, *, force: bool = False) -> dict:
             print(f"[analyze] {uid} {mail_id} 첨부 확인 실패: {type(e).__name__}", file=sys.stderr)
         if fetcher is not None:
             probe = fetcher
+            box = str(item.get("mailbox") or "inbox")
+            # v1.2.37 — 원문을 다시 읽기 전에 목록의 "지금" 안 읽음을 확인한다(저장된 item["unread"] 는 낡을 수 있다)
             try:
-                fresh = probe.read_mail(item.get("mailbox") or "inbox", mail["mf_no"])
-                # v1.2.22 — 보드에는 본문을 2,500자만 남긴다. 다시 분석은 배경·인용 스레드까지 봐야 하므로
-                #   원문을 다시 읽어 왔으면 그 본문(전체)을 쓴다(프롬프트 상한 10,000자는 analysis_body 가 자른다).
-                if str(fresh.get("bodyText") or "").strip():
-                    mail["bodyText"] = fresh["bodyText"]
-                if fresh.get("attachments"):
-                    mail["attachments"] = fresh["attachments"]
-            except Exception as e:  # noqa: BLE001 - 첨부를 못 열면 본문만으로 분석한다
-                print(f"[analyze] {uid} {mail_id} 첨부 확인 실패: {type(e).__name__}", file=sys.stderr)
-            finally:
-                # v1.2.34 (#12820) — 원문이 '안 읽음'이던 메일은 다시 읽는 도중 예외가 나도
-                #   반드시 '안 읽음'으로 되돌린다(수집이 지켜 준 상태를 AI 재분석이 깨지 않게).
-                if item.get("unread"):
-                    try:
-                        probe.mark_mails_unread(item.get("mailbox") or "inbox", [mail["mf_no"]])
-                    except Exception:  # noqa: BLE001 - 되돌리기 실패는 분석을 막지 않는다
-                        pass
+                live = sm.live_unread_map(probe, box)
+            except Exception:  # noqa: BLE001
+                live = None
+            mf_int = int(mail["mf_no"]) if str(mail["mf_no"]).isdigit() else 0
+            known_unread = bool((live or {}).get(mf_int)) or bool(item.get("unread"))
+            can_read = live is not None and mf_int in live
+            if mf_int and (live or {}).get(mf_int):
+                try:
+                    probe.note_unread(box, mf_int)
+                except Exception:  # noqa: BLE001
+                    pass
+            if can_read:
+                try:
+                    fresh = probe.read_mail(box, mail["mf_no"])
+                    # v1.2.22 — 보드에는 본문을 2,500자만 남긴다. 다시 분석은 배경·인용 스레드까지 봐야 하므로
+                    #   원문을 다시 읽어 왔으면 그 본문(전체)을 쓴다(프롬프트 상한 10,000자는 analysis_body 가 자른다).
+                    if str(fresh.get("bodyText") or "").strip():
+                        mail["bodyText"] = fresh["bodyText"]
+                    if fresh.get("attachments"):
+                        mail["attachments"] = fresh["attachments"]
+                except Exception as e:  # noqa: BLE001 - 첨부를 못 열면 본문만으로 분석한다
+                    print(f"[analyze] {uid} {mail_id} 첨부 확인 실패: {type(e).__name__}", file=sys.stderr)
+                finally:
+                    # v1.2.34 (#12820) → v1.2.37 — 다시 읽은 그 자리에서 "안 읽음"을 되돌린다.
+                    #   목록의 지금 안 읽음(live)을 기준으로 — 저장된 unread 가 낡았어도 읽음으로 남지 않는다.
+                    restored = sm.restore_nm_unread(probe, label="mail_analyze")
+                    if known_unread and not restored and mf_int:
+                        try:
+                            probe.mark_mails_unread(box, [mail["mf_no"]])
+                        except Exception:  # noqa: BLE001 - 되돌리기 실패는 분석을 막지 않는다
+                            pass
+            else:
+                # 목록을 못 읽었거나 목록에 없는 메일은 원문을 열지 않는다(되돌릴 수 없는 읽음이 생기지 않게)
+                print(f"[analyze] {uid} {mail_id} 원문 목록 확인 불가 — 저장된 본문으로 분석", file=sys.stderr)
     stats: dict[str, Any] = {"gemini_calls": 0, "warnings": []}
     with SYNC_LOCK:                 # sync_mail 의 전역 분류 상태(OWNER·ME)를 동기화와 섞지 않는다
         owner = board.get("owner") or user_meta(uid).get("owner") or {}

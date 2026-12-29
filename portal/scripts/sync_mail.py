@@ -1085,13 +1085,16 @@ class Nmail:
     #   · 확인: 포털이 '✓ 확인' 때 mark_mails_read 로 '읽음'을 표시한다(server.py /api/mail/mark-read).
     def _note_list(self, box: str, rows: list[dict]) -> None:
         for row in rows or []:
-            if not row.get("unread"):
-                continue
             try:
                 mf = int(row.get("mf_no"))
             except (TypeError, ValueError):
                 continue
-            self.unread_seen.setdefault(box, set()).add(mf)
+            seen = self.unread_seen.setdefault(box, set())
+            if row.get("unread"):
+                seen.add(mf)
+            else:
+                # v1.2.37 — 목록에서 "읽음"으로 바뀐 메일은 기억에서 뺄 수 있다(낡은 기억으로 "안 읽음"을 되살리지 않게)
+                seen.discard(mf)
 
     def note_unread(self, box: str, mf_no: Any) -> None:
         """이미 '안 읽음'으로 알고 있는 메일을 읽기 전에 등록한다(목록을 다시 열지 않는 경로용)."""
@@ -1231,6 +1234,61 @@ def _norm_date(text: str) -> str:
     return f"{y}-{mo}-{d} {hh}:{mm}"
 
 
+def _row_unread_state(tr, subject_a=None) -> bool:
+    """목록 한 줄의 원문 "안 읽음" 여부 (v1.2.28 → v1.2.34 → v1.2.37 넓힘).
+
+    Nmail 목록은 스킨에 따라 여러 표기로 "안 읽음"을 그린다:
+      · span.unread-mail (title="읽지않은 메일") · span.read-mail (title="읽은 메일")
+      · 아이콘: bi-envelope-fill ↔ bi-envelope-open · fa-envelope ↔ fa-envelope-open · glyphicon-envelope
+      · 행 클래스 tr.unread · data-read="N" / data-unread="1" · 제목 굵게(strong/b/font-weight:bold)
+    명시적인 "안 읽음" 표 → 명시적인 "읽음" 표 → (둘 다 없을 때만) 굵은 제목 순으로 본다.
+    "읽음" 표가 있는 줄은 굵은 제목이 보여도 안 읽음으로 오인하지 않는다.
+    """
+    unread_tokens = {"unread-mail", "mail-unread", "unread", "nm-unread", "nm_unread", "is-unread",
+                     "bi-envelope-fill", "envelope-fill", "fa-envelope", "glyphicon-envelope"}
+    read_tokens = {"read-mail", "mail-read", "is-read", "bi-envelope-open", "envelope-open", "fa-envelope-open"}
+    cells = [tr] + list(tr.find_all(True))
+    for el in cells:
+        tokens = [str(c).lower() for c in (el.get("class") or [])]
+        if any(t in unread_tokens for t in tokens):
+            return True
+        if el is tr and any("unread" in t for t in tokens):
+            return True
+        title = str(el.get("title") or "")
+        if "읽지않은" in title or "읽지 않은" in title:
+            return True
+        dr = str(el.get("data-read") or "").strip().lower()
+        if dr in ("n", "no", "false", "0"):
+            return True
+        du = str(el.get("data-unread") or "").strip().lower()
+        if du in ("1", "true", "y", "yes"):
+            return True
+    # 여기까지 왔으면 명시적 "안 읽음" 표는 없다 — 명시적 "읽음" 표가 있으면 끝
+    for el in cells:
+        tokens = [str(c).lower() for c in (el.get("class") or [])]
+        if any(t in read_tokens for t in tokens):
+            return False
+        title = str(el.get("title") or "")
+        if "읽은 메일" in title:
+            return False
+    # 남은 신호 — 굵은 제목(strong/b · font-weight:bold · 굵게 클래스)만 "안 읽음"으로 본다
+    if subject_a is not None and subject_a.find(["strong", "b"]):
+        return True
+    node = subject_a
+    while node is not None and node is not tr:
+        name = getattr(node, "name", "") or ""
+        if name in ("strong", "b"):
+            return True
+        style = str(node.get("style") or "").lower().replace(" ", "")
+        if re.search(r"font-weight:(?:bold|bolder|[6-9]00)", style):
+            return True
+        tokens = [str(c).lower() for c in (node.get("class") or [])]
+        if any(t in ("fw-bold", "fw-bolder", "font-weight-bold", "bold") for t in tokens):
+            return True
+        node = node.parent
+    return False
+
+
 def parse_list(html: str, box: str = "inbox") -> list[dict]:
     """목록 페이지 → [{mf_no, sender_raw, sender_email, subject, receivedAt, size, unread, attach, important}]"""
     soup = BeautifulSoup(html, "html.parser")
@@ -1244,11 +1302,12 @@ def parse_list(html: str, box: str = "inbox") -> list[dict]:
         sender_raw = _norm_addr(from_div.get("title", "")) if from_div else ""
         if not sender_raw and from_div:
             sender_raw = _clean(from_div.get_text(" ", strip=True))
-        subject, href_mf = "", None
+        subject, href_mf, subject_a = "", None, None
         for a in tr.select("a[href]"):
             href = a.get("href") or ""
             if "mail_read.php" in href:
                 subject = _clean(a.get_text(" ", strip=True))
+                subject_a = a
                 mm = re.search(r"mf_no=(\d+)", href)
                 if mm:
                     href_mf = int(mm.group(1))
@@ -1256,9 +1315,9 @@ def parse_list(html: str, box: str = "inbox") -> list[dict]:
         nums = [_clean(td.get_text(" ", strip=True)) for td in tr.select("td.nm_number")]
         received = _norm_date(nums[0]) if nums else ""
         size = nums[1].replace(" ", "") if len(nums) > 1 else ""
-        unread = (bool(tr.select_one("span.unread-mail"))
-                  # v1.2.34 (#12820) — 아이콘형(bi-envelope-fill) 목록에서도 '안 읽음'을 놓치지 않는다
-                  or bool(tr.select_one("td.mail-list-status i.bi-envelope-fill")))
+        # v1.2.37 — 표기(fill 아이콘·unread 클래스·읽지않은 title·굵은 제목·tr.unread·data-read)를
+        #   모두 읽어 어떤 스킨의 "안 읽음"도 놓치지 않는다("읽음" 표가 있는 줄은 오인하지 않는다)
+        unread = _row_unread_state(tr, subject_a)
         attach = bool(tr.select_one("span.glyphicon-paperclip")) or bool(tr.select_one("span.bi-paperclip"))
         important = bool(tr.select_one("img.mail-importance.high")) or "중요도 높음" in str(tr)
         # 목록만 봐도 본문 미리보기가 들어 있다(편지읽기 페이지를 열지 않아도 되므로 읽음 처리가 없다)
@@ -4930,12 +4989,36 @@ def merge_into_thread(item: dict, new_item: dict) -> None:
         item["imageCount"] = len(new_item["images"])
 
 
+def live_unread_map(nm, box: str, *, pages: int = 1, page_size: int = 100) -> dict[int, bool] | None:
+    """편지함 목록을 한 번 읽어 지금의 "안 읽음" 상태를 돌려준다 → {mf_no: unread} (v1.2.37).
+
+    보드 항목의 `unread` 는 수집 당시의 값이라 낡을 수 있다(그 값만 믿고 본문을 열었다가
+    원문이 읽음으로 남은 것이 반복 불만의 원인이었다). 원문을 열기 전에는 반드시 이 목록을
+    기준으로 판단한다. 목록을 못 읽으면 None — 이때 호출자는 원문을 열지 않는다.
+    Nmail.list_page 가 _note_list 로 "안 읽음"을 기억하므로, 이 뒤의 read_mail 은 restore_unread 로 돌릴 수 있다.
+    """
+    try:
+        rows = nm.list_mailbox(box, pages=pages, page_size=page_size)
+    except Exception:  # noqa: BLE001 - 목록을 못 읽으면 원문도 열지 않는다
+        return None
+    out: dict[int, bool] = {}
+    for r in rows or []:
+        try:
+            out[int(r.get("mf_no"))] = bool(r.get("unread"))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def refresh_attachment_meta(nm, items: list[dict], *, limit: int = 4) -> int:
     """예전 수집분의 첨부 목록을 다시 읽어 이름 없는 빈 항목·주소 없는 사진을 고친다(한 번에 limit 건).
 
     v1.2.17 — 사진 첨부 썸네일은 첨부 url 이 있어야 포털이 중계할 수 있다. 새로 오는 메일은
     parse_read 가 url 까지 담지만, 이미 쌓인 메일은 다시 읽지 않으면 옛 기록이 그대로 남는다.
     사진 첨부가 있거나 빈 항목이 섞인 최근 메일만, 실행마다 몇 건씩 조용히 갱신한다.
+
+    v1.2.37 — 원문을 열기 전에 목록의 지금 "안 읽음"을 확인하고(저장된 unread 는 낡았을 수 있다),
+    한 통을 읽은 그 자리에서 바로 "안 읽음"을 되돌린다. 목록에 없거나 목록을 못 읽으면 열지 않는다.
     """
     if limit <= 0:
         return 0
@@ -4954,15 +5037,31 @@ def refresh_attachment_meta(nm, items: list[dict], *, limit: int = 4) -> int:
             continue
         cands.append((str(it.get("lastAt") or it.get("receivedAt") or ""), int(m.group(1)), it))
     cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    cands = cands[:limit]
+    if not cands:
+        return 0
+    # v1.2.37 — 읽기 전에 편지함 목록을 한 번 읽어 "지금"의 "안 읽음"을 확인한다(편지함별 1회)
+    live_maps: dict[str, dict[int, bool] | None] = {}
+    for box in sorted({str(it.get("mailbox") or "inbox") for _w, _mf, it in cands}):
+        live_maps[box] = live_unread_map(nm, box)
     fixed = 0
-    for _when, mf_no, it in cands[:limit]:
+    for _when, mf_no, it in cands:
         box = it.get("mailbox") or "inbox"
-        if it.get("unread"):      # v1.2.28 — 원문이 '안 읽음'이던 메일은 다시 읽은 뒤 되돌린다
-            nm.note_unread(box, mf_no)
+        live = live_maps.get(box)
+        if live is None or mf_no not in live:
+            continue                      # 목록이 없거나 목록에 없는 메일은 열지 않는다(되돌릴 수 없다)
+        if live.get(mf_no):               # 목록이 "안 읽음"이라고 하면 읽기 전에 기억해 둔다
+            try:
+                nm.note_unread(box, mf_no)
+            except Exception:            # noqa: BLE001
+                pass
         try:
             detail = nm.read_mail(box, mf_no)
         except Exception:  # noqa: BLE001 - 한 건 실패가 동기화를 막지 않는다
             continue
+        finally:
+            # v1.2.37 — 한 통을 읽은 그 자리에서 되돌린다(중간에 멈춰도 원문이 읽음으로 남지 않는다)
+            restore_nm_unread(nm, label="refresh_attachment_meta")
         new = detail.get("attachments") or []
         if new and new != it.get("attachments"):
             it["attachments"] = new
@@ -5011,7 +5110,7 @@ def backfill_body_html(nm, items: list[dict], *, limit: int = 20) -> int:
     for _when, mf_no, it in cands:
         if mf_no not in known:
             continue                     # 목록에 없는 메일은 열지 않는다(읽음 상태를 되돌릴 수 없다)
-        if known[mf_no].get("unread") or it.get("unread"):
+        if known[mf_no].get("unread"):   # v1.2.37 — 목록의 지금 "안 읽음"만 기억한다(낡은 unread 표시 무시)
             try:
                 nm.note_unread("inbox", mf_no)
             except Exception:            # noqa: BLE001
@@ -5020,6 +5119,9 @@ def backfill_body_html(nm, items: list[dict], *, limit: int = 20) -> int:
             detail = nm.read_mail("inbox", mf_no)
         except Exception:                # noqa: BLE001 - 한 건 실패가 동기화를 막지 않는다
             continue
+        finally:
+            # v1.2.37 — 한 통을 읽은 그 자리에서 "안 읽음"을 되돌린다(끝까지 기다리지 않는다)
+            restore_nm_unread(nm, label="backfill_body_html")
         html = str(detail.get("bodyHtml") or "").strip()
         if not html:
             it["bodyHtmlEmpty"] = True     # 원문에 서식이 없는 메일 — 다음 주기에 다시 읽지 않는다
@@ -5123,6 +5225,7 @@ def retry_ai_pending(gem, nm, items: list[dict] | None, contacts: dict | None,
     if gem is None:
         return 0
     done = 0
+    live_maps: dict[str, dict[int, bool] | None] = {}
     for it in ai_pending_items(items, limit):
         mf_no = str(it.get("id") or "").split("-")[-1]
         if not mf_no.isdigit():
@@ -5141,18 +5244,29 @@ def retry_ai_pending(gem, nm, items: list[dict] | None, contacts: dict | None,
         }
         if it.get("attachmentText"):
             mail["attachmentText"] = it["attachmentText"]
-        if it.get("unread"):          # v1.2.28 — 다시 읽어도 원문은 '안 읽음'으로 남긴다
-            nm.note_unread(box, mf_no)
-        try:      # 보드 본문은 2,500자만 남으므로 원문을 다시 읽어 온다(실패하면 저장분으로)
-            fresh = nm.read_mail(box, int(mf_no))
-            if str(fresh.get("bodyText") or "").strip():
-                fresh.update({"mf_no": mf_no, "box": box,
-                              "subject": fresh.get("subject") or mail["subject"],
-                              "mailLink": fresh.get("mailLink") or mail["mailLink"]})
-                mail = fresh
-        except Exception as e:  # noqa: BLE001 - 다시 못 읽으면 보드에 있는 본문으로 분석한다
-            print(f"  ! aiPending 재분석 본문 읽기 실패(mf_no={mf_no}): {type(e).__name__}",
-                  file=sys.stderr)
+        # v1.2.37 — 다시 읽기 전에 목록에서 지금의 "안 읽음"을 확인한다(저장된 unread 표시는 낡을 수 있다)
+        if box not in live_maps:
+            live_maps[box] = live_unread_map(nm, box)
+        live = live_maps[box]
+        if live is not None and int(mf_no) in live and live.get(int(mf_no)):
+            try:
+                nm.note_unread(box, int(mf_no))
+            except Exception:            # noqa: BLE001
+                pass
+        if live is not None and int(mf_no) in live:
+            try:      # 보드 본문은 2,500자만 남으므로 원문을 다시 읽어 온다(실패하면 저장분으로)
+                fresh = nm.read_mail(box, int(mf_no))
+                if str(fresh.get("bodyText") or "").strip():
+                    fresh.update({"mf_no": mf_no, "box": box,
+                                  "subject": fresh.get("subject") or mail["subject"],
+                                  "mailLink": fresh.get("mailLink") or mail["mailLink"]})
+                    mail = fresh
+            except Exception as e:  # noqa: BLE001 - 다시 못 읽으면 보드에 있는 본문으로 분석한다
+                print(f"  ! aiPending 재분석 본문 읽기 실패(mf_no={mf_no}): {type(e).__name__}",
+                      file=sys.stderr)
+            finally:
+                # v1.2.37 — 다시 읽은 그 자리에서 "안 읽음"을 되돌린다
+                restore_nm_unread(nm, label="retry_ai_pending")
         analysis = analyze_mail(gem, mail, "받은편지함", contacts, thread_cache=thread_cache,
                                 stats=stats, fetcher=nm)
         if analysis.get("aiPending"):
@@ -5172,8 +5286,11 @@ def restore_nm_unread(nm, *, label: str = "") -> int:
     """
     if nm is None:
         return 0
+    fn = getattr(nm, "restore_unread", None)
+    if not callable(fn):               # 최소 인터페이스만 가진 가이(duck-typed) 객체는 조용히 건너뛴다
+        return 0
     try:
-        return int(nm.restore_unread() or 0)
+        return int(fn() or 0)
     except Exception as e:  # noqa: BLE001 - 되돌리기 실패가 실행 결과를 막지 않는다
         print(f"  ! 원문 '안 읽음' 복원 실패{f'({label})' if label else ''}: {type(e).__name__}",
               file=sys.stderr)
@@ -5312,6 +5429,7 @@ def sync(args: argparse.Namespace, state: dict | None = None) -> dict:
         staged = []
         for row in inbox:
             detail = nm.read_mail("inbox", row["mf_no"])
+            restore_unread()      # v1.2.37 — 한 통 읽은 그 자리에서 바로 되돌린다(중간에 멈춰도 읽음으로 남지 않게)
             # v1.2.28 — 목록에서 읽어 온 원문 '안 읽음' 상태를 항목에 남긴다
             detail["unread"] = bool(row.get("unread"))
             if not detail.get("subject"):
@@ -5340,6 +5458,7 @@ def sync(args: argparse.Namespace, state: dict | None = None) -> dict:
             if not args.track_replies:
                 break
             detail = nm.read_mail("sent", row["mf_no"])
+            restore_unread()      # v1.2.37 — 보낸편지함도 읽은 그 자리에서 되돌린다
             detail["unread"] = False          # 보낸편지함은 '안 읽음' 개념이 없다
             if not detail.get("subject"):
                 detail["subject"] = row["subject"]
